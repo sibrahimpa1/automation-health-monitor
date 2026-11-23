@@ -41,7 +41,7 @@ def gate(state: dict, inc: dict, plan_: dict | None, user: str) -> dict:
         out["approve"] = f"Needs {PEOPLE['ines'][0]} or the automation's owner, {PEOPLE[BY_ID[inc['automation']]['owner']][0]}."
     else:
         out["approve"] = None
-    if closed or s == "replayed":
+    if closed or (s == "replayed" and not state.get("failed")):
         out["run"] = "Already replayed."
     elif not plan_:
         out["run"] = "Propose a replay plan first."
@@ -58,7 +58,7 @@ class Desk:
         self.incidents = {i["id"]: i for i in incidents}
         self.runs = {r["id"]: r for r in runs}
         self.apps = SandboxApps(incidents, self.runs)
-        self.state = {i["id"]: {"status": "open", "fix_verified": False, "proposed_by": None, "approved_by": None, "log": []} for i in incidents}
+        self.state = {i["id"]: {"status": "open", "fix_verified": False, "proposed_by": None, "approved_by": None, "failed": 0, "log": []} for i in incidents}
         self.plans, self.results = {}, {}
 
     def _act(self, iid, user, action):
@@ -107,6 +107,7 @@ class Desk:
         st, inc = self._act(iid, user, "run")
         res = execute(self.plans[iid], inc, self.apps)
         self.results[iid] = res
+        st["failed"] = res["failed"]
         st["status"] = "resolved" if not res["failed"] and not res["dead"] else "replayed"
         self._log(iid, user, f"replayed: {res['recovered']} recovered, {res['already']} already there, {res['failed']} failed, {res['dead']} need a corrected record")
         return res

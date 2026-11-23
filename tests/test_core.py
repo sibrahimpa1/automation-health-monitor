@@ -203,3 +203,16 @@ def test_webhook_api_end_to_end():
     assert c.post(f"/incidents/{iid}/verify", json={"note": "fixed"}, headers={"X-User": "theo"}).status_code == 200
     assert c.post(f"/incidents/{iid}/plan", json={"notify": False}, headers={"X-User": "theo"}).status_code == 200
     assert c.post(f"/incidents/{iid}/run", headers={"X-User": "theo"}).json()["state"]["status"] == "resolved"
+
+
+def test_a_failed_replay_can_be_retried_without_doing_anything_twice():
+    d = desk()
+    i = inc("upstream_error")
+    d.propose(i["id"], "theo")
+    d.approve(i["id"], "ines")
+    d.apps.broken.add(i["app"])
+    assert d.run(i["id"], "theo")["failed"] == len(i["runs"])
+    assert d.state[i["id"]]["status"] == "replayed"
+    d.apps.repair(i["app"])
+    assert d.run(i["id"], "theo")["recovered"] == len(i["runs"])
+    assert d.state[i["id"]]["status"] == "resolved"
