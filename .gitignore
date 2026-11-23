@@ -1,0 +1,9 @@
+__pycache__/
+*.pyc
+.pytest_cache/
+.env
+out/
+site/
+*.egg-info/
+*.sqlite
+.DS_Store

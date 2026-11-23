@@ -1,0 +1,83 @@
+"""Thousands of runs become a short list: one incident per automation, step and cause, ranked by what it costs."""
+from __future__ import annotations
+
+from .detect import CAUSES, SILENT, _t, annotate, failure_of, filter_breaks, missed_runs
+from .normalize import normalize
+from .world import BY_ID, FMT, NOW
+
+SEV_ORDER = {"P1": 0, "P2": 1, "P3": 2}
+
+
+def load(natives: list) -> list:
+    return [annotate(normalize(p)) for p in natives]
+
+
+def severity(cause, a, ongoing, n, value) -> str:
+    if cause in ("duplicate", "bad_data"):
+        return "P3"
+    if cause in SILENT or ongoing:
+        return "P1" if a["value"] or cause in SILENT and n > 20 else "P2"
+    if cause == "partial_send" or value >= 500000:
+        return "P1" if value >= 500000 else "P2"
+    return "P2" if n >= 10 else "P3"
+
+
+def build(runs: list, now=NOW) -> list:
+    groups = {}
+    breaks = filter_breaks(runs)
+    by_auto = {}
+    for r in runs:
+        by_auto.setdefault(r["automation"], []).append(r)
+    for aid, rs in by_auto.items():
+        broken = False
+        for r in rs:
+            if breaks.get(aid) == r["id"]:
+                broken = True
+            f = failure_of(r)
+            if not f and broken and r["status"] == "filtered":
+                f = {"step": next(i for i, s in enumerate(r["steps"]) if s["status"] == "filtered"), "cause": "silent_filter"}
+            if f:
+                groups.setdefault((aid, f["step"], f["cause"]), {"field": f.get("field"), "runs": []})["runs"].append(r)
+    out = []
+    for (aid, step, cause), g in groups.items():
+        a, rs = BY_ID[aid], g["runs"]
+        last = rs[-1]["at"]
+        healthy_after = any(r["at"] > last and r["status"] == "success" and not failure_of(r) for r in by_auto[aid])
+        value = sum(r["steps"][0]["input"].get("amount_cents", 0) for r in rs)
+        sample = next((s["error"] for r in rs for s in r["steps"] if s.get("error")), None)
+        out.append({"automation": aid, "step": step, "cause": cause, "field": g["field"], "first": rs[0]["at"], "last": last, "ongoing": not healthy_after,
+                    "runs": [r["id"] for r in rs], "value_cents": value, "error": sample, "app": rs[0]["steps"][step]["app"], "action": rs[0]["steps"][step]["action"],
+                    "severity": severity(cause, a, not healthy_after, len(rs), value)})
+    missed = {}
+    for m in missed_runs(runs, now):
+        missed.setdefault(m["automation"], []).append(m["due"])
+    for aid, due in missed.items():
+        a = BY_ID[aid]
+        out.append({"automation": aid, "step": 0, "cause": "missed_schedule", "field": None, "first": due[0], "last": due[-1], "ongoing": True, "runs": [], "missed": due, "value_cents": 0,
+                    "error": None, "app": a["steps"][0]["app"], "action": a["steps"][0]["action"], "severity": "P1"})
+    out.sort(key=lambda x: (SEV_ORDER[x["severity"]], not x["ongoing"], -x["value_cents"], x["first"]))
+    for i, x in enumerate(out):
+        x["id"] = f"INC-{i + 101}"
+        x["title"] = f"{CAUSES[x['cause']][0]}: {a_name(x)}"
+    return out
+
+
+def a_name(x):
+    return BY_ID[x["automation"]]["name"]
+
+
+def health(runs: list, incidents: list) -> dict:
+    """Per automation: runs per hour-bucket and a status, for the status wall."""
+    out = {}
+    bad = {r: i["id"] for i in incidents for r in i["runs"]}
+    start = min(_t(r["at"]) for r in runs)
+    for aid, a in BY_ID.items():
+        rs = [r for r in runs if r["automation"] == aid]
+        buckets = [[0, 0] for _ in range(7 * 4)]
+        for r in rs:
+            b = min(int((_t(r["at"]) - start.replace(hour=0, minute=0, second=0)).total_seconds() // (6 * 3600)), 27)
+            buckets[b][1 if r["id"] in bad else 0] += 1
+        incs = [i for i in incidents if i["automation"] == aid]
+        out[aid] = {"runs": len(rs), "failed": sum(r["id"] in bad for r in rs), "buckets": buckets, "last": rs[-1]["at"] if rs else None, "incidents": [i["id"] for i in incs],
+                    "state": "down" if any(i["ongoing"] and i["severity"] != "P3" for i in incs) else "degraded" if incs else "healthy"}
+    return out
