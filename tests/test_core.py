@@ -185,24 +185,30 @@ def test_webhook_api_end_to_end():
     from fastapi.testclient import TestClient
 
     from tripwire.api import make_app
+    from tripwire.service import Service, platform_of, sign
 
     natives, _ = world.generate()
-    c = TestClient(make_app(Store(), {"zapier": "zs", "make": "ms"}))
+    svc = Service()
+    c = TestClient(make_app(svc))
     assert c.post("/webhooks/zapier", content=b"{}", headers={"X-Tripwire-Signature": "bad"}).status_code == 401
     for n in natives:
-        body = json.dumps(n).encode()
-        key = "zs" if "zap_id" in n else "ms"
-        r = c.post("/webhooks/" + ("zapier" if key == "zs" else "make"), content=body, headers={"X-Tripwire-Signature": hmac.new(key.encode(), body, hashlib.sha256).hexdigest()})
-        assert r.status_code == 200
+        body, p = json.dumps(n).encode(), platform_of(n)
+        r = c.post("/webhooks/" + p, content=body, headers={"X-Tripwire-Signature": sign(svc.s.setting(p + "_secret"), body)})
+        assert r.status_code == 202
     junk = b'{"hello":1}'
-    assert c.post("/webhooks/make", content=junk, headers={"X-Tripwire-Signature": hmac.new(b"ms", junk, hashlib.sha256).hexdigest()}).status_code == 422
-    rows = c.get("/incidents").json()
+    assert c.post("/webhooks/make", content=junk, headers={"X-Tripwire-Signature": sign(svc.s.setting("make_secret"), junk)}).status_code == 202
+    c.post("/api/worker/run")
+    assert [j["last_error"] for j in c.get("/api/errors", headers={"X-User": "ines"}).json()] == ["Permanent: Payload is neither a Zapier, Make nor n8n run."]
+    rows = c.get("/incidents", headers={"X-User": "kai"}).json()
     assert len(rows) == len(world.SCENARIOS)
     iid = next(r["id"] for r in rows if r["cause"] == "permission")
     assert c.post(f"/incidents/{iid}/plan", json={"notify": False}, headers={"X-User": "theo"}).status_code == 403
     assert c.post(f"/incidents/{iid}/verify", json={"note": "fixed"}, headers={"X-User": "theo"}).status_code == 200
     assert c.post(f"/incidents/{iid}/plan", json={"notify": False}, headers={"X-User": "theo"}).status_code == 200
-    assert c.post(f"/incidents/{iid}/run", headers={"X-User": "theo"}).json()["state"]["status"] == "resolved"
+    assert c.post(f"/incidents/{iid}/run", headers={"X-User": "kai"}).status_code == 403
+    assert c.post(f"/incidents/{iid}/run", headers={"X-User": "theo"}).status_code == 202
+    c.post("/api/worker/run")
+    assert c.get(f"/incidents/{iid}", headers={"X-User": "theo"}).json()["state"]["status"] == "resolved"
 
 
 def test_a_failed_replay_can_be_retried_without_doing_anything_twice():

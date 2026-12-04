@@ -1,10 +1,10 @@
-/* Tripwire: the on-call view of a company's Zaps and Make scenarios. Workflow mirrors desk.py; gate() is tested against it. */
+/* Tripwire: the on-call view of a company's Zaps, Make scenarios and n8n workflows. Workflow mirrors desk.py; gate() is tested against it. */
 (function () {
   const $ = s => document.querySelector(s), $$ = s => [...document.querySelectorAll(s)];
   const esc = s => String(s ?? "").replace(/[&<>"']/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
   const KEY = "tripwire-v1", INC = Object.fromEntries(D.incidents.map(i => [i.id, i])), A = D.automations, USERS = Object.keys(D.people);
   const ctx = { blocking: D.blocking, automations: A, roles: D.roles, people: D.people };
-  const VIEWS = [["wall", "Wall"], ["incidents", "Incidents"], ["connections", "Connections"], ["alerts", "Alerts"], ["log", "Log"], ["proof", "Proof"]];
+  const VIEWS = [["wall", "Wall"], ["incidents", "Incidents"], ["connections", "Connections"], ["alerts", "Alerts"], ["log", "Log"], ["proof", "Proof"], ["sources", "Sources"], ["admin", "Admin"]];
   const fresh = () => ({ user: "theo", coach: true, conn: {}, outage: false, rules: JSON.parse(JSON.stringify(D.rules)), quiet: D.quiet.slice(), inc: Object.fromEntries(D.incidents.map(i => [i.id, { status: "open", fix_verified: false, proposed_by: null, approved_by: null, failed: 0, notify: false, planned: false, done: {}, log: [] }])) });
   let S = fresh(), filter = "open", running = new Set(), palIdx = 0;
   try { const raw = localStorage.getItem(KEY); if (raw) { const o = JSON.parse(raw); if (D.incidents.every(i => o.inc[i.id])) S = o; } } catch (e) { }
@@ -45,7 +45,7 @@
     const headline = !o.length ? "All clear. Every failed run is recovered." : down ? `${down} automation${down > 1 ? "s are" : " is"} broken right now${silent ? `, ${silent} without a single error` : ""}.` : "Nothing is down, but some runs still need recovering.";
     const order = Object.keys(A).sort((x, y) => ({ down: 0, degraded: 1, healthy: 2 }[autoState(x)] - { down: 0, degraded: 1, healthy: 2 }[autoState(y)]) || x.localeCompare(y));
     return (S.coach ? `<div class="coach"><span><b>Start here:</b> open a <a href="#incident/${D.incidents.find(i => i.cause === "partial_send").id}">failure after an email went out</a>, plan the replay, and see why nobody gets that email twice. Press <kbd class="m">⌘K</kbd> to jump anywhere.</span><button class="btn" data-coach>Got it</button></div>` : "") +
-      `<div class="hero"><div><h1>${esc(headline)}</h1><p>Every Zap and Make scenario at Brightwell Agency, last 7 days. Each cell is six hours.</p></div><div class="tally"><div><b class="${down ? "bad" : "ok"}">${down}</b><span>down</span></div><div><b>${o.length}</b><span>open incidents</span></div><div><b class="${lost ? "warn" : "ok"}">${lost}</b><span>runs to recover</span></div><div><b>${money(value)}</b><span>value at risk</span></div></div></div>
+      `<div class="hero"><div><h1>${esc(headline)}</h1><p>Every Zap, Make scenario and n8n workflow at Brightwell Agency, last 7 days. Each cell is six hours.</p></div><div class="tally"><div><b class="${down ? "bad" : "ok"}">${down}</b><span>down</span></div><div><b>${o.length}</b><span>open incidents</span></div><div><b class="${lost ? "warn" : "ok"}">${lost}</b><span>runs to recover</span></div><div><b>${money(value)}</b><span>value at risk</span></div></div></div>
       <div class="wall"><section class="panel" aria-label="Automations"><div class="days"><div></div><div>AUTOMATION</div><div>${["TUE", "WED", "THU", "FRI", "SAT", "SUN", "MON"].map(d => `<span>${d}</span>`).join("")}</div><div class="r hs">RUNS</div><div class="r">FAILED</div></div>
       ${order.map(a => { const h = D.health[a], st = autoState(a); return `<a class="strip" href="#automation/${a}"><span class="lamp ${st}" title="${st}"></span><span class="nm">${esc(A[a].name)}<small>${A[a].platform} · ${esc(firstName(A[a].owner))}</small></span>${cells(a)}<span class="m small r dim hs">${h.runs}</span><span class="m small r ${h.failed && st !== "healthy" ? "bad" : "mute"}">${h.failed || "–"}</span></a>`; }).join("")}</section>
       <section class="panel"><div class="ph"><span>Needs you</span><a href="#incidents">all ${D.incidents.length}</a></div>${o.slice(0, 8).map(incRow).join("") || '<div class="empty">Nothing open.</div>'}</section></div>`;
@@ -204,7 +204,7 @@
     const h = decodeURIComponent(location.hash.slice(1) || "wall"), [v, arg] = h.split("/");
     const keep = last === h ? [window.scrollY, ($(".matrix") || {}).scrollTop || 0] : null;
     const note = $("#fixnote") ? $("#fixnote").value : "", cl = $("#closenote") ? $("#closenote").value : "";
-    $("#main").innerHTML = ({ wall, incidents, connections, alerts, log: logView, proof, incident: () => incident(arg), automation: () => automation(arg), run: () => runView(arg) }[v] || wall)();
+    $("#main").innerHTML = ({ wall, incidents, connections, alerts, log: logView, proof, sources: () => TripwireOps.sources(D), admin: () => TripwireOps.admin(D), incident: () => incident(arg), automation: () => automation(arg), run: () => runView(arg) }[v] || wall)();
     dock(v);
     if ($("#fixnote") && last === h) $("#fixnote").value = note;
     if ($("#closenote") && last === h) $("#closenote").value = cl;
@@ -250,7 +250,7 @@
     if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "k") { e.preventDefault(); $("#palette").innerHTML ? ($("#palette").innerHTML = "") : palette(); return; }
     if (e.key === "Escape") { $("#palette").innerHTML = ""; return; }
     if (/INPUT|TEXTAREA|SELECT/.test(e.target.tagName) || e.metaKey || e.ctrlKey) return;
-    if (/^[1-6]$/.test(e.key)) { location.hash = VIEWS[+e.key - 1][0]; return; }
+    if (/^[1-8]$/.test(e.key)) { location.hash = VIEWS[+e.key - 1][0]; return; }
     const rows = $$("tr.go[tabindex]");
     if ((e.key === "j" || e.key === "k") && rows.length) { const i = rows.indexOf(document.activeElement), n = rows[Math.max(0, Math.min(rows.length - 1, i + (e.key === "j" ? 1 : -1)))]; n.focus(); }
     if ((e.key === "j" || e.key === "k") && location.hash.startsWith("#incident/")) { const k = D.incidents.findIndex(i => i.id === location.hash.split("/")[1]), n = D.incidents[k + (e.key === "j" ? 1 : -1)]; if (n) location.hash = "incident/" + n.id; }

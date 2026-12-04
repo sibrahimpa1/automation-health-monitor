@@ -33,7 +33,7 @@ FIX = {
 
 def _ctx(inc):
     a = BY_ID[inc["automation"]]
-    return {"app": inc["app"], "action": inc["action"], "step": inc["step"] + 1, "field": inc.get("field") or "the field", "platform": "Zapier" if a["platform"] == "zapier" else "Make"}
+    return {"app": inc["app"], "action": inc["action"], "step": inc["step"] + 1, "field": inc.get("field") or "the field", "platform": {"zapier": "Zapier", "make": "Make", "n8n": "n8n"}[a["platform"]]}
 
 
 def code_explanation(inc: dict) -> dict:

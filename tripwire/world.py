@@ -1,8 +1,8 @@
 """A synthetic company's automations and one week of their run history, in the shapes the platforms use.
 
-Fourteen Zapier Zaps and Make scenarios run for a made-up agency. Fourteen things go wrong during the
+Fourteen Zapier Zaps, Make scenarios and n8n workflows run for a made-up agency. Fourteen things go wrong during the
 week, each with a known cause, so detection, explanation and replay can all be scored. Runs are emitted
-in a Zapier-style or Make-style payload and go through the same normaliser real webhooks would.
+in a Zapier-style, Make-style or n8n payload and go through the same normaliser real webhooks would.
 """
 from __future__ import annotations
 
@@ -36,7 +36,7 @@ AUTOMATIONS = [
          steps=[S("Gmail", "Watch label: bills", "read"), S("Google Drive", "Upload to Bills folder", "write"), S("Xero", "Create draft bill", "write")]),
     dict(id="A-07", name="Unsubscribes to Mailchimp", platform="zapier", owner="ines", object="contact", per_day=12, value=0,
          steps=[S("HubSpot", "Contact unsubscribed", "read"), S("Mailchimp", "Unsubscribe member", "write", ["email"])]),
-    dict(id="A-08", name="Intercom escalation to Jira", platform="zapier", owner="theo", object="ticket", per_day=8, value=0,
+    dict(id="A-08", name="Intercom escalation to Jira", platform="n8n", owner="theo", object="ticket", per_day=8, value=0,
          steps=[S("Intercom", "Conversation tagged", "read"), S("Jira", "Create issue", "write"), S("Intercom", "Add internal note", "write")]),
     dict(id="A-09", name="Failed payment dunning", platform="make", owner="priya", object="failed payment", per_day=7, value=31000,
          steps=[S("Stripe", "Watch failed charges", "read"), S("Postmark", "Send payment reminder", "send"), S("HubSpot", "Update account status", "write")]),
@@ -48,7 +48,7 @@ AUTOMATIONS = [
          steps=[S("Google Sheets", "Read revenue tab", "read"), S("Formatter", "Build summary", "read"), S("Slack", "Post to #finance", "send")]),
     dict(id="A-13", name="Signed contract to Asana onboarding", platform="zapier", owner="ines", object="contract", per_day=4, value=480000,
          steps=[S("DocuSign", "Envelope completed", "read"), S("Asana", "Create project from template", "write"), S("Slack", "Post to #onboarding", "send")]),
-    dict(id="A-14", name="Zendesk CSAT to Notion", platform="zapier", owner="theo", object="survey", per_day=15, value=0,
+    dict(id="A-14", name="Zendesk CSAT to Notion", platform="n8n", owner="theo", object="survey", per_day=15, value=0,
          steps=[S("Zendesk", "Satisfaction rated", "read"), S("Filter", "Only bad or good ratings", "read"), S("Notion", "Add database row", "write")]),
 ]
 BY_ID = {a["id"]: a for a in AUTOMATIONS}
@@ -127,6 +127,17 @@ def to_native(run: dict) -> dict:
                 "start_time": run["at"] + "Z", "trigger_id": run["trigger"],
                 "steps": [{"step": i + 1, "app": s["app"], "action": s["action"], "status": {"ok": "success", "error": "errored", "skipped": "skipped", "filtered": "filtered"}[s["status"]],
                            "duration_ms": s["ms"], "input": s["input"], "output": s["output"], **({"error": {"http_status": s["error"]["http"], "message": s["error"]["message"]}} if s["error"] else {})} for i, s in enumerate(run["steps"])]}
+    if a["platform"] == "n8n":
+        nodes = [{"name": f"{s['app']} · {s['action']}", "app": s["app"], "type": "n8n-nodes-base." + s["app"].lower().replace(" ", ""), "parameters": {"operation": s["action"]}} for s in run["steps"]]
+        rd = {}
+        for n, s in zip(nodes, run["steps"]):
+            if s["status"] == "skipped":
+                continue
+            rd[n["name"]] = [{"startTime": 0, "executionTime": s["ms"], "executionStatus": "error" if s["status"] == "error" else "success",
+                              "inputOverride": {"main": [[{"json": s["input"]}]]}, "data": {"main": [[{"json": s["output"]}] if s["status"] == "ok" else []]},
+                              **({"error": {"httpCode": str(s["error"]["http"]) if s["error"]["http"] else None, "message": s["error"]["message"]}} if s["error"] else {})}]
+        return {"id": run["id"], "workflowId": a["id"], "workflowData": {"name": a["name"], "nodes": nodes}, "mode": "trigger", "status": "error" if run["status"] == "error" else "success",
+                "startedAt": run["at"] + ".000Z", "customData": {"trigger": run["trigger"]}, "data": {"resultData": {"runData": rd, "lastNodeExecuted": next((n["name"] for n, s in reversed(list(zip(nodes, run["steps"]))) if s["status"] != "skipped"), None)}}}
     return {"imtId": run["id"], "scenarioId": a["id"], "scenarioName": a["name"], "status": {"success": 1, "filtered": 2, "error": 3}[run["status"]], "timestamp": run["at"] + "Z", "bundleId": run["trigger"],
             "modules": [{"id": i + 1, "app": s["app"], "module": s["action"], "status": {"ok": "ok", "error": "error", "skipped": "ignored", "filtered": "filtered"}[s["status"]],
                          "durationMs": s["ms"], "bundleIn": s["input"], "bundleOut": s["output"], **({"error": {"statusCode": s["error"]["http"], "message": s["error"]["message"]}} if s["error"] else {})} for i, s in enumerate(run["steps"])]}

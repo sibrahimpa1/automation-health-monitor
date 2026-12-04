@@ -22,6 +22,6 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: "22"
-      - run: pip install pytest fastapi httpx
+      - run: pip install pytest "fastapi<0.130" "httpx<0.29"
       - run: python -m pytest -q
       - run: python -m tripwire demo --site out/site/index.html
