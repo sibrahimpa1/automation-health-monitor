@@ -55,6 +55,8 @@ Underneath the console is a small production-shaped service (`tripwire/service.p
 - **Adapters with mocks** for Zapier, Make, n8n, Slack, PagerDuty and Claude; the demo runs entirely on the mocks.
 - **Structured JSON logs** and an evaluation suite scored against planted faults.
 
+![Admin: jobs, alerts and escalations, roles, integrations](docs/screenshots/admin.png)
+
 | Role | Can |
 |---|---|
 | Lead | Everything: acknowledge, verify fixes, propose, approve, run and close; manage the error list and settings |
@@ -63,6 +65,8 @@ Underneath the console is a small production-shaped service (`tripwire/service.p
 | Viewer | Read only |
 
 ## How it works
+
+![Sources: each platform's payload and how it is read](docs/screenshots/sources.png)
 
 ```
 Zapier / Make / n8n webhook (signed)   +   Make / n8n API poll (backfill)
