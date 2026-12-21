@@ -8,7 +8,7 @@ from .alerts import DEFAULT_RULES, QUIET, route, slack_payload
 from .desk import ROLES
 from .detect import BLOCKING_FIX, CAUSES, SILENT
 from .replay import SandboxApps, execute, plan
-from .world import AUTOMATIONS, NOW, PEOPLE, START
+from .world import AUTOMATIONS, BY_ID, CONNECTIONS, NOW, PEOPLE, START
 
 WEB = Path(__file__).parent / "web"
 
@@ -77,11 +77,16 @@ def build(w: dict, score: dict, out: Path) -> Path:
         apps2 = SandboxApps(w["incidents"], by)
         apps2.repair(i["app"])
         outcomes[i["id"]]["notify"] = execute(plans[i["id"]]["notify"], i, apps2)["results"]
+    from . import connections as CN
+    from .repair import known_domains
+    repair = {i["id"]: {"domains": known_domains(w["runs"], i["automation"]), "rows": [{"run": r, "at": by[r]["at"], "name": by[r]["steps"][0]["input"].get("name", ""), "value": by[r]["steps"][i["step"]]["input"].get("email", ""),
+                                                                                    "error": (by[r]["steps"][i["step"]]["error"] or {}).get("message")} for r in i["runs"]]} for i in w["incidents"] if i["cause"] == "bad_data"}
+    conns = CN.order([CN.forecast({"app": app, "account": acc, "auth": auth, "expires": exp, "ok": True}, BY_ID, w["runs"], NOW, 7) for app, (acc, auth, exp) in CONNECTIONS.items()])
     data = {"now": NOW.strftime("%Y-%m-%dT%H:%M"), "start": START.strftime("%Y-%m-%d"), "automations": {a["id"]: a for a in AUTOMATIONS}, "people": PEOPLE, "roles": ROLES, "causes": CAUSES, "silent": SILENT, "blocking": BLOCKING_FIX,
             "incidents": w["incidents"], "explanations": w["explanations"], "health": w["health"], "plans": plans, "outcomes": outcomes, "runs": {x: _slim(by[x]) for x in sorted(keep)},
-            "recent": recent, "score": score, "rules": DEFAULT_RULES, "quiet": QUIET, "routes": {i["id"]: route(i) for i in w["incidents"]}, "slack": {i["id"]: slack_payload(i, w["explanations"][i["id"]]) for i in w["incidents"]}, "svc": svc_payload()}
+            "recent": recent, "score": score, "rules": DEFAULT_RULES, "quiet": QUIET, "routes": {i["id"]: route(i) for i in w["incidents"]}, "slack": {i["id"]: slack_payload(i, w["explanations"][i["id"]]) for i in w["incidents"]}, "svc": svc_payload(), "repair": repair, "conns": conns, "login_causes": list(CN.LOGIN_CAUSES)}
     html = (WEB / "index.html").read_text(encoding="utf-8")
-    for mark, name in (("/*__CSS__*/", "style.css"), ("/*__GATE__*/", "gate.js"), ("/*__OPS__*/", "ops.js"), ("/*__APP__*/", "app.js")):
+    for mark, name in (("/*__CSS__*/", "style.css"), ("/*__GATE__*/", "gate.js"), ("/*__REPAIR__*/", "repair.js"), ("/*__OPS__*/", "ops.js"), ("/*__APP__*/", "app.js")):
         html = html.replace(mark, (WEB / name).read_text(encoding="utf-8"))
     html = html.replace("/*__DATA__*/null", json.dumps(data, ensure_ascii=False, separators=(",", ":")).replace("</", "<\\/"))
     out.parent.mkdir(parents=True, exist_ok=True)
