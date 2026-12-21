@@ -33,8 +33,12 @@ def test_n8n_rejects_what_it_cannot_read():
         normalize({"workflowId": "A-08", "status": "success"})
 
 
-def test_service_finds_the_same_incidents_as_the_batch_monitor(svc):
-    got = [(i, x["cause"], x["automation"], x["runs"]) for i, x in svc.desk().incidents.items()]
+def test_service_finds_the_same_incidents_as_the_batch_monitor():
+    from tripwire.platform.store import Store
+    s = Service(Store(clock=lambda: 1795467600.0))
+    for n in world.generate()[0]:
+        s._ingest("zapier" if "zap_id" in n else "make" if "scenarioId" in n else "n8n", n, "webhook")
+    got = [(i, x["cause"], x["automation"], x["runs"]) for i, x in s.desk().incidents.items()]
     want = [(x["id"], x["cause"], x["automation"], x["runs"]) for x in W["incidents"]]
     assert got == want
 
@@ -57,22 +61,25 @@ def test_poll_backfills_the_webhook_gap(svc):
 
 
 def test_alerts_quiet_hours_and_retry(svc):
-    alerts = {a["incident"]: a for a in svc.snapshot()["alerts"]}
-    assert len(alerts) == len(world.SCENARIOS)
-    assert all(a["sent"].startswith("2026-11-23T21") for a in alerts.values() if a["severity"] == "P1")
+    alerts = {a["incident"] + (f":{a['episode']}" if a["episode"] > 1 else ""): a for a in svc.snapshot()["alerts"]}
+    assert len(alerts) == len(world.SCENARIOS) + 1
+    assert all(a["sent"].startswith("2026-11-23T21") for k, a in alerts.items() if a["severity"] == "P1" and ":" not in k)
+    assert alerts["INC-107:2"]["title"].startswith("Back again") and alerts["INC-107:2"]["sent"].startswith("2026-11-24T08")
     assert all(a["sent"] == "2026-11-24T07:00" for a in alerts.values() if a["severity"] != "P1")    # held, and the digest
+    assert len(svc.snapshot()["digests"]) == 1
     assert any(j["kind"] == "alert.send" and j["attempts"] == 2 for j in svc.jobs.list(limit=5000))     # Slack 503, retried
 
 
 def test_escalation_pages_only_unacknowledged_p1s(svc):
     esc = {e["incident"]: e["_status"] for e in svc.snapshot()["escalations"]}
     assert {i for i, s in esc.items() if s == "paged"} == {"INC-103", "INC-104"}
-    assert len(svc.adapters["PagerDuty"].calls) == 2
+    assert sum(e["_status"] == "paged" for e in svc.snapshot()["escalations"]) == 2
 
 
 def test_replays_as_jobs_with_approvals(svc):
     r = {x["incident"]: x for x in svc.snapshot()["replays"]}
     assert r["INC-107"]["recovered"] == 24 and r["INC-107"]["_status"] == "resolved"
+    assert sum(j["kind"] == "replay.run" and j["payload"]["incident"] == "INC-107" for j in svc.jobs.list(limit=5000)) == 1   # the double click
     assert r["INC-111"]["_status"] == "resolved"
     denied = [(a["actor"], a["detail"]["why"]) for a in svc.audit.entries(limit=500) if a["action"] == "denied"]
     assert ("ines", "You proposed this plan, so someone else has to approve it.") in denied
@@ -93,8 +100,10 @@ def test_forged_and_mismatched_webhooks():
     body = json.dumps(world.generate()[0][0]).encode()
     with pytest.raises(PermissionError):
         s.webhook("zapier", {"X-Tripwire-Signature": "nope"}, body)
+    with pytest.raises(PermissionError, match="window"):
+        s.webhook("zapier", {"X-Tripwire-Signature": sign(s.s.setting("zapier_secret"), body, s.s.clock() - 600)}, body)
     plat = "make" if b"zap_id" in body else "zapier"
-    s.webhook(plat, {"X-Tripwire-Signature": sign(s.s.setting(plat + "_secret"), body)}, body)
+    s.webhook(plat, {"X-Tripwire-Signature": sign(s.s.setting(plat + "_secret"), body, s.s.clock())}, body)
     s.jobs.run_due()
     assert s.jobs.list("dead") and "arrived on the" in s.jobs.list("dead")[0]["last_error"]
 

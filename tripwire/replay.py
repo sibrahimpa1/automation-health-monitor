@@ -51,8 +51,8 @@ def plan_run(inc: dict, run: dict, notify: bool = False) -> dict:
     return item
 
 
-def plan(inc: dict, runs_by_id: dict, notify: bool = False) -> dict:
-    a = BY_ID[inc["automation"]]
+def plan(inc: dict, runs_by_id: dict, notify: bool = False, autos: dict = BY_ID) -> dict:
+    a = autos[inc["automation"]]
     if inc["cause"] == "missed_schedule":
         items = [{"run": f"backfill:{d[:10]}", "trigger": f"schedule_{d[:10]}", "at": d, "mode": "backfill", "skip": [], "do": list(range(len(a["steps"]))),
                   "held_sends": [], "sends": [i for i, s in enumerate(a["steps"]) if s["effect"] == "send"], "check_first": False} for d in inc["missed"]]
@@ -64,7 +64,7 @@ def plan(inc: dict, runs_by_id: dict, notify: bool = False) -> dict:
     return {"incident": inc["id"], "notify": notify, "items": items, "replay": len(active), "noop": sum(x["mode"] == "noop" for x in items), "dead_letters": sum(x["mode"] == "dead_letter" for x in items),
             "sends": sends, "held_sends": sum(len(x["held_sends"]) for x in items), "already_sent": sum(1 for x in items for s in x["skip"] if s["why"] == "already sent"),
             "check_first": sum(x["check_first"] for x in items), "batch": pace[0], "delay_s": pace[1],
-            "risky": bool(active) and (bool(sends) or inc["value_cents"] >= RISKY_VALUE or len(active) > RISKY_RUNS)}
+            "risky": bool(active) and (bool(sends) or not a.get("reviewed", True) or inc["value_cents"] >= RISKY_VALUE or len(active) > RISKY_RUNS)}
 
 
 class SandboxApps:
@@ -80,6 +80,12 @@ class SandboxApps:
                 if inc:
                     for rid in inc["runs"][:sc["landed"]]:
                         self.landed.add(idem_key(sc["automation"], runs_by_id[rid]["trigger"], sc["step"]))
+
+    def dump(self) -> dict:
+        return {"broken": sorted(self.broken), "written": self.written, "sent": self.sent, "landed": sorted(self.landed), "calls": self.calls}
+
+    def restore(self, d: dict):
+        self.broken, self.written, self.sent, self.landed, self.calls = set(d["broken"]), dict(d["written"]), list(d["sent"]), set(d["landed"]), d["calls"]
 
     def test(self, app: str) -> bool:
         return app not in self.broken
@@ -101,8 +107,8 @@ class SandboxApps:
         self.written.setdefault(key, app)
 
 
-def execute(p: dict, inc: dict, apps: SandboxApps) -> dict:
-    a = BY_ID[inc["automation"]]
+def execute(p: dict, inc: dict, apps: SandboxApps, autos: dict = BY_ID) -> dict:
+    a = autos[inc["automation"]]
     results = []
     for item in p["items"]:
         if item["mode"] not in ("resume", "backfill"):

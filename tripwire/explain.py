@@ -10,7 +10,7 @@ from pathlib import Path
 from .detect import CAUSES
 from .world import AUTOMATIONS, BY_ID
 
-ROOT = Path(__file__).resolve().parent.parent
+RECORDINGS = Path(__file__).resolve().parent / "recordings" / "explanations.json"
 ALL_APPS = sorted({s["app"] for a in AUTOMATIONS for s in a["steps"]} | {"Zapier", "Make", "Stripe", "Xero", "QuickBooks", "Salesforce", "HubSpot"})
 FIX = {
     "auth_expired": "Reconnect the {app} account in the {platform} connection settings.",
@@ -31,21 +31,21 @@ FIX = {
 }
 
 
-def _ctx(inc):
-    a = BY_ID[inc["automation"]]
+def _ctx(inc, autos=BY_ID):
+    a = autos[inc["automation"]]
     return {"app": inc["app"], "action": inc["action"], "step": inc["step"] + 1, "field": inc.get("field") or "the field", "platform": {"zapier": "Zapier", "make": "Make", "n8n": "n8n"}[a["platform"]]}
 
 
-def code_explanation(inc: dict) -> dict:
+def code_explanation(inc: dict, autos: dict = BY_ID) -> dict:
     title, why = CAUSES[inc["cause"]]
     n = len(inc["runs"]) or len(inc.get("missed", []))
     unit = "missed runs" if inc["cause"] == "missed_schedule" else "runs"
-    return {"what": f"{BY_ID[inc['automation']]['name']}: {n} {unit} affected at step {inc['step'] + 1} ({inc['app']}, {inc['action']}).", "why": why, "fix": FIX[inc["cause"]].format(**_ctx(inc))}
+    return {"what": f"{autos[inc['automation']]['name']}: {n} {unit} affected at step {inc['step'] + 1} ({inc['app']}, {inc['action']}).", "why": why, "fix": FIX[inc["cause"]].format(**_ctx(inc, autos))}
 
 
-def check(draft: dict, inc: dict) -> list:
+def check(draft: dict, inc: dict, autos: dict = BY_ID) -> list:
     """Everything in the draft that the incident's evidence doesn't support."""
-    a = BY_ID[inc["automation"]]
+    a = autos[inc["automation"]]
     text = " ".join(str(draft.get(k, "")) for k in ("what", "why", "fix"))
     problems = []
     if not all(draft.get(k) for k in ("what", "why", "fix")):
@@ -74,9 +74,9 @@ class ReplayExplainer:
     name = "replay"
 
     def __init__(self):
-        self.rec = json.loads((ROOT / "recordings" / "explanations.json").read_text())
+        self.rec = json.loads(RECORDINGS.read_text())
 
-    def draft(self, inc):
+    def draft(self, inc, autos=BY_ID):
         return self.rec.get(f"{inc['automation']}:{inc['cause']}")
 
 
@@ -92,8 +92,8 @@ class ClaudeExplainer:
         self.model = model or os.environ.get("LLM_MODEL", "claude-opus-5-5")
         self.name = f"anthropic:{self.model}"
 
-    def draft(self, inc):
-        a = BY_ID[inc["automation"]]
+    def draft(self, inc, autos=BY_ID):
+        a = autos[inc["automation"]]
         facts = {"automation": a["name"], "steps": [f"{i + 1}. {s['app']}: {s['action']}" for i, s in enumerate(a["steps"])], "failed_step": inc["step"] + 1, "cause": inc["cause"],
                  "field": inc.get("field"), "error": inc.get("error"), "runs_affected": len(inc["runs"])}
         r = self.client.beta.messages.create(
@@ -106,15 +106,19 @@ class ClaudeExplainer:
         return json.loads(next(b.text for b in r.content if b.type == "text"))
 
 
-def explain(inc: dict, explainer=None) -> dict:
-    explainer = explainer or ReplayExplainer()
+def default_explainer():
+    """Claude when a key is set, otherwise the recorded drafts."""
+    return ClaudeExplainer() if os.environ.get("ANTHROPIC_API_KEY") else ReplayExplainer()
+
+
+def explain(inc: dict, explainer=None, autos: dict = BY_ID) -> dict:
     try:
-        draft = explainer.draft(inc)
+        draft = (explainer or default_explainer()).draft(inc, autos)
     except Exception as e:  # an outage at the model must never stop the monitor
-        return {**code_explanation(inc), "source": "code", "rejected": [f"model unavailable: {type(e).__name__}"]}
+        return {**code_explanation(inc, autos), "source": "code", "rejected": [f"model unavailable: {type(e).__name__}"]}
     if not draft:
-        return {**code_explanation(inc), "source": "code", "rejected": []}
-    problems = check(draft, inc)
+        return {**code_explanation(inc, autos), "source": "code", "rejected": []}
+    problems = check(draft, inc, autos)
     if problems:
-        return {**code_explanation(inc), "source": "code", "rejected": problems, "draft": draft}
+        return {**code_explanation(inc, autos), "source": "code", "rejected": problems, "draft": draft}
     return {**{k: draft[k] for k in ("what", "why", "fix")}, "source": "model, checked", "rejected": []}

@@ -46,4 +46,29 @@ def score(w: dict) -> dict:
         _ = before
     return {"scenarios": len(rows), "found": sum(r["found"] for r in rows), "silent": sum(r["silent"] for r in rows), "silent_found": sum(r["found"] for r in rows if r["silent"]),
             "runs": len(w["runs"]), "bad_runs": len(w["labels"]), "bad_found": sum(r["matched"] for r in rows), "false_alarms": len([r for r in healthy if r["id"] in flagged]), "healthy_runs": len(healthy),
-            "explanations": len(w["explanations"]), "rejected": len(rej), "rejected_ids": rej, "double_effects": twice + sent_again, "recovered": recovered, "rows": rows}
+            "explanations": len(w["explanations"]), "rejected": len(rej), "rejected_ids": rej, "double_effects": twice + sent_again, "recovered": recovered, "rows": rows,
+            "repair": repair_eval()}
+
+
+# The repair bench: planted bad addresses with the one right correction, and values that must be left alone.
+DOMAINS = {"example.com": 40, "brightwell.example": 12, "gmail.com": 6, "rarely.example": 1}
+REPAIR_CASES = [
+    ("ana.reed@example", "ana.reed@example.com", "likely"), ("ana.reed@@example.com", "ana.reed@example.com", "fix"),
+    (" ana.reed @example.com", "ana.reed@example.com", "fix"), ("ana.reed@example,com", "ana.reed@example.com", "fix"),
+    ("ana.reed@exmaple.com", "ana.reed@example.com", "likely"), ("ana.reed@gmial.com", "ana.reed@gmail.com", "likely"),
+    ("ana.reed@brightwell", "ana.reed@brightwell.example", "likely"), ("ANA.REED@EXAMPLE,COM", "ANA.REED@EXAMPLE.COM", "fix"),
+    ("ana.reed", None, None), ("ana@reed@example.com", None, None), ("ana.reed@nowhere", None, None), ("", None, None),
+    ("ana.reed@example.com", None, None), ("ana.reed@rarely.example", None, None), ("ana.reed@exampel.org", None, None),
+    ("a@b.co", None, None),
+]
+
+
+def repair_eval() -> dict:
+    from .repair import suggest, valid
+    rows = []
+    for value, want, kind in REPAIR_CASES:
+        got = suggest(value, DOMAINS)
+        ok = (got is None) if want is None else bool(got) and got["value"] == want and got["kind"] == kind and valid(got["value"])
+        rows.append({"value": value, "want": want, "kind": kind, "got": got and got["value"], "got_kind": got and got["kind"], "ok": ok, "control": want is None})
+    return {"cases": len(rows), "right": sum(r["ok"] for r in rows), "controls": sum(r["control"] for r in rows),
+            "controls_left_alone": sum(r["ok"] for r in rows if r["control"]), "rows": rows}

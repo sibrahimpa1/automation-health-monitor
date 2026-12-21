@@ -3,13 +3,13 @@ from __future__ import annotations
 
 from .detect import CAUSES, SILENT, _t, annotate, failure_of, filter_breaks, missed_runs
 from .normalize import normalize
-from .world import BY_ID, FMT, NOW
+from .world import BY_ID, NOW
 
 SEV_ORDER = {"P1": 0, "P2": 1, "P3": 2}
 
 
-def load(natives: list) -> list:
-    return [annotate(normalize(p)) for p in natives]
+def load(natives: list, autos: dict = BY_ID) -> list:
+    return [annotate(normalize(p), autos) for p in natives]
 
 
 def severity(cause, a, ongoing, n, value) -> str:
@@ -22,7 +22,7 @@ def severity(cause, a, ongoing, n, value) -> str:
     return "P2" if n >= 10 else "P3"
 
 
-def build(runs: list, now=NOW) -> list:
+def build(runs: list, now=NOW, autos: dict = BY_ID) -> list:
     groups = {}
     breaks = filter_breaks(runs)
     by_auto = {}
@@ -40,7 +40,7 @@ def build(runs: list, now=NOW) -> list:
                 groups.setdefault((aid, f["step"], f["cause"]), {"field": f.get("field"), "runs": []})["runs"].append(r)
     out = []
     for (aid, step, cause), g in groups.items():
-        a, rs = BY_ID[aid], g["runs"]
+        a, rs = autos[aid], g["runs"]
         last = rs[-1]["at"]
         healthy_after = any(r["at"] > last and r["status"] == "success" and not failure_of(r) for r in by_auto[aid])
         value = sum(r["steps"][0]["input"].get("amount_cents", 0) for r in rs)
@@ -49,33 +49,34 @@ def build(runs: list, now=NOW) -> list:
                     "runs": [r["id"] for r in rs], "value_cents": value, "error": sample, "app": rs[0]["steps"][step]["app"], "action": rs[0]["steps"][step]["action"],
                     "severity": severity(cause, a, not healthy_after, len(rs), value)})
     missed = {}
-    for m in missed_runs(runs, now):
+    for m in missed_runs(runs, now, autos):
         missed.setdefault(m["automation"], []).append(m["due"])
     for aid, due in missed.items():
-        a = BY_ID[aid]
+        a = autos[aid]
         out.append({"automation": aid, "step": 0, "cause": "missed_schedule", "field": None, "first": due[0], "last": due[-1], "ongoing": True, "runs": [], "missed": due, "value_cents": 0,
                     "error": None, "app": a["steps"][0]["app"], "action": a["steps"][0]["action"], "severity": "P1"})
     out.sort(key=lambda x: (SEV_ORDER[x["severity"]], not x["ongoing"], -x["value_cents"], x["first"]))
     for i, x in enumerate(out):
         x["id"] = f"INC-{i + 101}"
-        x["title"] = f"{CAUSES[x['cause']][0]}: {a_name(x)}"
+        x["title"] = f"{CAUSES[x['cause']][0]}: {autos[x['automation']]['name']}"
     return out
 
 
-def a_name(x):
-    return BY_ID[x["automation"]]["name"]
+def signature(inc: dict) -> str:
+    """What makes two incidents the same problem: the automation, the step and the cause."""
+    return f"{inc['automation']}:{inc['step']}:{inc['cause']}"
 
 
-def health(runs: list, incidents: list) -> dict:
+def health(runs: list, incidents: list, autos: dict = BY_ID, start=None) -> dict:
     """Per automation: runs per hour-bucket and a status, for the status wall."""
     out = {}
     bad = {r: i["id"] for i in incidents for r in i["runs"]}
-    start = min(_t(r["at"]) for r in runs)
-    for aid, a in BY_ID.items():
+    start = start or min((_t(r["at"]) for r in runs), default=NOW)
+    for aid in autos:
         rs = [r for r in runs if r["automation"] == aid]
         buckets = [[0, 0] for _ in range(7 * 4)]
         for r in rs:
-            b = min(int((_t(r["at"]) - start.replace(hour=0, minute=0, second=0)).total_seconds() // (6 * 3600)), 27)
+            b = max(0, min(int((_t(r["at"]) - start.replace(hour=0, minute=0, second=0)).total_seconds() // (6 * 3600)), 27))
             buckets[b][1 if r["id"] in bad else 0] += 1
         incs = [i for i in incidents if i["automation"] == aid]
         out[aid] = {"runs": len(rs), "failed": sum(r["id"] in bad for r in rs), "buckets": buckets, "last": rs[-1]["at"] if rs else None, "incidents": [i["id"] for i in incs],

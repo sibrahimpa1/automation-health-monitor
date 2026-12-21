@@ -71,6 +71,10 @@ SCENARIOS = [
     dict(id="T-14", automation="A-11", cause="duplicate", start="2026-11-19T00:00", end="2026-11-23T00:00", step=1, n=7, http=409, message="DUPLICATES_DETECTED: Use one of these records?"),
 ]
 
+# How the rejected addresses are broken. All but the last can be corrected by rule (see repair.py).
+BAD_EMAILS = [lambda e: e.replace("@example.com", "@example"), lambda e: e.replace("@", "@@"), lambda e: " " + e.replace("@", " @"),
+              lambda e: e.replace("example.com", "example,com"), lambda e: e.replace("example.com", "exmaple.com"), lambda e: e.split("@")[0]]
+
 FIRST = ["Hannah", "Marco", "Aisha", "Daniel", "Sofia", "Kenji", "Olivia", "Mateo", "Grace", "Ibrahim", "Chloe", "Noah", "Lucas", "Emma", "Omar", "Zoe", "Ethan", "Leila", "Mia", "Diego", "Nora", "Felix", "Ruth", "Tariq"]
 LAST = ["Brooks", "Silva", "Khan", "Novak", "Rossi", "Tanaka", "Reed", "Garcia", "Liu", "Haddad", "Martin", "Okafor", "Patel", "Meyer", "Walsh", "Costa", "Kim", "Nguyen", "Fischer", "Larsen"]
 
@@ -106,10 +110,11 @@ def _run(a, at, rng, seq, fail=None):
                     steps.append({"app": rest["app"], "action": rest["action"], "effect": rest["effect"], "status": "skipped", "ms": 0, "input": {}, "output": {}, "error": None})
                 break
             elif fail_step == i and c not in ("silent_blank", "silent_filter"):
-                msg = fail["message"].replace("{email}", rec["email"])
+                sent = BAD_EMAILS[fail["variant"] % len(BAD_EMAILS)](rec["email"]) if c == "bad_data" else rec["email"]
+                msg = fail["message"].replace("{email}", sent)
                 step.update(status="error", output={}, error={"http": fail.get("http"), "message": msg})
                 if fail.get("field") and c == "bad_data":
-                    step["input"]["email"] = rec["email"].replace("@example.com", "@example")
+                    step["input"]["email"] = sent
                 status = "error"
                 steps.append(step)
                 for rest in a["steps"][i + 1:]:
@@ -173,8 +178,8 @@ def generate(seed: int = 11) -> tuple:
                 continue
             if sc["cause"] == "bad_data":  # scattered through the week: individual bad records
                 picks = rng.sample(range(len(stamps)), sc["n"])
-                for p in picks:
-                    fails.append((stamps[p], sc))
+                for k, p in enumerate(picks):
+                    fails.append((stamps[p], {**sc, "variant": k}))
                 stamps = [t for i, t in enumerate(stamps) if i not in picks]
                 continue
             stamps = [t for t in stamps if not (st <= t < en)]
@@ -189,3 +194,40 @@ def generate(seed: int = 11) -> tuple:
             runs.append(_run(a, t, rng, seq, sc))
     runs.sort(key=lambda r: r["at"])
     return [to_native(r) for r in runs], {r["id"]: r["truth"] for r in runs if r["truth"]}
+
+
+def shift(native: dict, days: int) -> dict:
+    """The same run `days` later, so the sample week can end yesterday when the service runs for real."""
+    k = "start_time" if "zap_id" in native else "timestamp" if "scenarioId" in native else "startedAt"
+    at = datetime.strptime(native[k][:19], FMT) + timedelta(days=days)
+    return {**native, k: at.strftime(FMT) + native[k][19:]}
+
+
+# The accounts these automations log in with. `expires` is when the login stops working unless someone
+# renews it (OAuth refresh tokens that lapse, keys with an end date); None means it doesn't lapse.
+CONNECTIONS = {
+    "Airtable": ("ops@brightwell.example", "personal token", "2027-03-01"), "Asana": ("ops@brightwell.example", "OAuth", None),
+    "Calendly": ("sam@brightwell.example", "OAuth", "2026-11-27"), "DocuSign": ("legal@brightwell.example", "JWT consent", "2026-12-19"),
+    "Gmail": ("bills@brightwell.example", "OAuth", None), "Google Drive": ("bills@brightwell.example", "OAuth", None),
+    "Google Forms": ("ops@brightwell.example", "OAuth", None), "Google Sheets": ("ops@brightwell.example", "OAuth", None),
+    "HubSpot": ("ops@brightwell.example", "OAuth", None), "Intercom": ("support@brightwell.example", "access token", None),
+    "Jira": ("automation@brightwell.example", "API token", "2027-01-15"), "Mailchimp": ("marketing@brightwell.example", "API key", None),
+    "Notion": ("ops@brightwell.example", "integration token", None), "Postmark": ("billing@brightwell.example", "server token", None),
+    "QuickBooks": ("finance@brightwell.example", "OAuth, 100-day refresh token", "2026-11-29"), "Salesforce": ("sam@brightwell.example", "OAuth", None),
+    "ShipStation": ("orders@brightwell.example", "API key", None), "Slack": ("tripwire app", "bot token", None),
+    "Stripe": ("finance@brightwell.example", "restricted key", "2026-12-08"), "Typeform": ("ops@brightwell.example", "personal token", None),
+    "Webflow": ("web@brightwell.example", "site token", None), "WooCommerce": ("orders@brightwell.example", "REST key", None),
+    "Xero": ("finance@brightwell.example", "OAuth, 60-day refresh token", "2026-12-02"), "Zendesk": ("support@brightwell.example", "API token", None),
+}
+
+
+# A workflow nobody told Tripwire about: it is discovered from its first run.
+REFUNDS = {"id": "R-30101", "workflowId": "wf-refunds", "workflowData": {"name": "Refund requests to Stripe", "nodes": [
+    {"name": "Typeform · New entry", "app": "Typeform", "type": "n8n-nodes-base.typeform", "parameters": {"operation": "New entry"}},
+    {"name": "Stripe · Find charge", "app": "Stripe", "type": "n8n-nodes-base.stripe", "parameters": {"operation": "Find charge"}},
+    {"name": "Stripe · Create refund", "app": "Stripe", "type": "n8n-nodes-base.stripe", "parameters": {"operation": "Create refund"}},
+    {"name": "Google Sheets · Add row", "app": "Google Sheets", "type": "n8n-nodes-base.googlesheets", "parameters": {"operation": "Add row"}}]},
+    "mode": "trigger", "status": "success", "startedAt": "2026-11-24T07:52:10.000Z", "customData": {"trigger": "ref_5c1f0a9e2b"},
+    "data": {"resultData": {"runData": {n: [{"startTime": 0, "executionTime": 300 + i * 40, "executionStatus": "success", "inputOverride": {"main": [[{"json": {"email": "nora.kim41@example.com", "amount_cents": 12900}}]]},
+                                             "data": {"main": [[{"json": {"id": f"x_{i}"}}]]}}] for i, n in enumerate(["Typeform · New entry", "Stripe · Find charge", "Stripe · Create refund", "Google Sheets · Add row"])},
+                            "lastNodeExecuted": "Google Sheets · Add row"}}}

@@ -4,7 +4,7 @@ from __future__ import annotations
 import re
 from datetime import datetime, timedelta
 
-from .world import BY_ID, FMT, NOW, START
+from .world import BY_ID, FMT, NOW
 
 CAUSES = {
     "auth_expired": ("Connection expired", "The login this automation uses has expired."),
@@ -54,9 +54,9 @@ def _t(s):
     return datetime.strptime(s, FMT)
 
 
-def annotate(run: dict) -> dict:
+def annotate(run: dict, autos: dict = BY_ID) -> dict:
     """Effects from the automation definition, so 'did a message already go out?' is answerable."""
-    a = BY_ID.get(run["automation"])
+    a = autos.get(run["automation"])
     if a:
         for st, d in zip(run["steps"], a["steps"]):
             st["effect"], st["required"] = d["effect"], d["required"]
@@ -95,15 +95,19 @@ def filter_breaks(runs: list, floor: float = .1, window: int = 8) -> dict:
     return out
 
 
-def missed_runs(runs: list, now: datetime = NOW) -> list:
-    """Scheduled automations with no run on a day they should have run."""
+def missed_runs(runs: list, now: datetime = NOW, autos: dict = BY_ID, lookback: int = 14) -> list:
+    """Scheduled automations with no run on a day they should have run, from the first day anything ran
+    (or `lookback` days ago, if that is later)."""
     out = []
-    for aid, a in BY_ID.items():
+    if not runs:
+        return out
+    first = max(min(_t(r["at"]) for r in runs), now - timedelta(days=lookback)).replace(hour=0, minute=0, second=0, microsecond=0)
+    for aid, a in autos.items():
         if not a.get("schedule"):
             continue
         h, m = map(int, a["schedule"].split(":"))
         seen = {r["at"][:10] for r in runs if r["automation"] == aid}
-        d = START
+        d = first
         while d <= now:
             due = d + timedelta(hours=h, minutes=m)
             if due + timedelta(minutes=30) < now and d.strftime("%Y-%m-%d") not in seen:

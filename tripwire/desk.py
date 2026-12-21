@@ -18,11 +18,11 @@ class Denied(Exception):
     pass
 
 
-def gate(state: dict, inc: dict, plan_: dict | None, user: str) -> dict:
+def gate(state: dict, inc: dict, plan_: dict | None, user: str, autos: dict = BY_ID) -> dict:
     """{action: why not, or None if allowed}. web/gate.js is a port of this and a test keeps them equal."""
     s, needs_fix = state["status"], inc["cause"] in BLOCKING_FIX
     closed = s in ("resolved", "closed")
-    can_approve = ROLES[user] == "lead" or BY_ID[inc["automation"]]["owner"] == user
+    can_approve = ROLES[user] == "lead" or autos[inc["automation"]]["owner"] == user
     out = {}
     out["ack"] = "Already resolved." if closed else "Already acknowledged." if s != "open" else None
     out["verify"] = "Already resolved." if closed else "Not needed for this cause." if not needs_fix else "Already verified." if state["fix_verified"] else None
@@ -38,7 +38,7 @@ def gate(state: dict, inc: dict, plan_: dict | None, user: str) -> dict:
     elif state["proposed_by"] == user:
         out["approve"] = "You proposed this plan, so someone else has to approve it."
     elif not can_approve:
-        out["approve"] = f"Needs {PEOPLE['ines'][0]} or the automation's owner, {PEOPLE[BY_ID[inc['automation']]['owner']][0]}."
+        out["approve"] = f"Needs {PEOPLE['ines'][0]} or the automation's owner, {PEOPLE[autos[inc['automation']]['owner']][0]}."
     else:
         out["approve"] = None
     if closed or (s == "replayed" and not state.get("failed")):
@@ -53,18 +53,26 @@ def gate(state: dict, inc: dict, plan_: dict | None, user: str) -> dict:
     return out
 
 
+def blank() -> dict:
+    """A new incident's state. `handled` lists runs settled in earlier episodes; `repaired` and `discarded`
+    are the bad records someone corrected or gave up on (see repair.py)."""
+    return {"status": "open", "fix_verified": False, "proposed_by": None, "approved_by": None, "failed": 0, "episode": 1,
+            "handled": [], "repaired": {}, "discarded": {}, "log": []}
+
+
 class Desk:
-    def __init__(self, incidents, runs):
+    def __init__(self, incidents, runs, autos=BY_ID):
+        self.autos = autos
         self.incidents = {i["id"]: i for i in incidents}
         self.runs = {r["id"]: r for r in runs}
         self.apps = SandboxApps(incidents, self.runs)
-        self.state = {i["id"]: {"status": "open", "fix_verified": False, "proposed_by": None, "approved_by": None, "failed": 0, "log": []} for i in incidents}
+        self.state = {i["id"]: blank() for i in incidents}
         self.plans, self.results = {}, {}
 
     def _act(self, iid, user, action):
         if user not in ROLES:
             raise Denied("Unknown user.")
-        why = gate(self.state[iid], self.incidents[iid], self.plans.get(iid), user)[action]
+        why = gate(self.state[iid], self.incidents[iid], self.plans.get(iid), user, self.autos)[action]
         if why:
             raise Denied(why)
         return self.state[iid], self.incidents[iid]
@@ -93,7 +101,7 @@ class Desk:
 
     def propose(self, iid, user, notify=False):
         st, inc = self._act(iid, user, "plan")
-        self.plans[iid] = plan(inc, self.runs, notify)
+        self.plans[iid] = plan(inc, self.runs, notify, self.autos)
         st.update(status="planned", proposed_by=user, approved_by=None)
         self._log(iid, user, f"proposed a replay of {self.plans[iid]['replay']} runs" + (" with notifications" if notify else ""))
         return self.plans[iid]
@@ -105,10 +113,11 @@ class Desk:
 
     def run(self, iid, user):
         st, inc = self._act(iid, user, "run")
-        res = execute(self.plans[iid], inc, self.apps)
+        res = execute(self.plans[iid], inc, self.apps, self.autos)
         self.results[iid] = res
         st["failed"] = res["failed"]
-        st["status"] = "resolved" if not res["failed"] and not res["dead"] else "replayed"
+        dead = res["dead"] - sum(r in st["repaired"] or r in st["discarded"] for r in inc["runs"])
+        st["status"] = "resolved" if not res["failed"] and dead <= 0 else "replayed"
         self._log(iid, user, f"replayed: {res['recovered']} recovered, {res['already']} already there, {res['failed']} failed, {res['dead']} need a corrected record")
         return res
 
