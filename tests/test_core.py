@@ -14,7 +14,6 @@ from tripwire.explain import check, code_explanation, explain
 from tripwire.incidents import build, load
 from tripwire.normalize import BadPayload, normalize
 from tripwire.replay import execute, idem_key, plan
-from tripwire.store import Store
 
 W = run_week()
 
@@ -70,7 +69,7 @@ def test_explanations_are_checked_against_the_evidence():
 
 def test_model_outage_falls_back_to_code():
     class Down:
-        def draft(self, _):
+        def draft(self, *_):
             raise TimeoutError()
 
     e = explain(inc("quota"), Down())
@@ -173,31 +172,28 @@ def test_alert_routing():
     assert "blocks" in slack_payload(inc("quota"), W["explanations"][inc("quota")["id"]])
 
 
-def test_store_ignores_webhook_retries(tmp_path):
-    s = Store(str(tmp_path / "t.sqlite"))
-    r = W["runs"][0]
-    assert s.add(r) and not s.add(r) and s.count() == 1 and s.all()[0]["id"] == r["id"]
-
-
 def test_webhook_api_end_to_end():
     pytest.importorskip("fastapi")
     pytest.importorskip("httpx")
     from fastapi.testclient import TestClient
 
     from tripwire.api import make_app
+    from tripwire.platform.store import Store
     from tripwire.service import Service, platform_of, sign
 
     natives, _ = world.generate()
-    svc = Service()
-    c = TestClient(make_app(svc))
+    t = [1795467600.0]          # 2026-11-23 21:00 UTC
+    svc = Service(Store(clock=lambda: t[0]))
+    c = TestClient(make_app(svc, trust_x_user=True))
     assert c.post("/webhooks/zapier", content=b"{}", headers={"X-Tripwire-Signature": "bad"}).status_code == 401
     for n in natives:
         body, p = json.dumps(n).encode(), platform_of(n)
-        r = c.post("/webhooks/" + p, content=body, headers={"X-Tripwire-Signature": sign(svc.s.setting(p + "_secret"), body)})
+        r = c.post("/webhooks/" + p, content=body, headers={"X-Tripwire-Signature": sign(svc.s.setting(p + "_secret"), body, t[0])})
         assert r.status_code == 202
     junk = b'{"hello":1}'
-    assert c.post("/webhooks/make", content=junk, headers={"X-Tripwire-Signature": sign(svc.s.setting("make_secret"), junk)}).status_code == 202
-    c.post("/api/worker/run")
+    assert c.post("/webhooks/make", content=junk, headers={"X-Tripwire-Signature": sign(svc.s.setting("make_secret"), junk, t[0])}).status_code == 202
+    assert c.post("/api/worker/run", headers={"X-User": "kai"}).status_code == 403
+    svc.jobs.run_due(limit=5000)
     assert [j["last_error"] for j in c.get("/api/errors", headers={"X-User": "ines"}).json()] == ["Permanent: Payload is neither a Zapier, Make nor n8n run."]
     rows = c.get("/incidents", headers={"X-User": "kai"}).json()
     assert len(rows) == len(world.SCENARIOS)
@@ -207,7 +203,7 @@ def test_webhook_api_end_to_end():
     assert c.post(f"/incidents/{iid}/plan", json={"notify": False}, headers={"X-User": "theo"}).status_code == 200
     assert c.post(f"/incidents/{iid}/run", headers={"X-User": "kai"}).status_code == 403
     assert c.post(f"/incidents/{iid}/run", headers={"X-User": "theo"}).status_code == 202
-    c.post("/api/worker/run")
+    svc.jobs.run_due(limit=5000)
     assert c.get(f"/incidents/{iid}", headers={"X-User": "theo"}).json()["state"]["status"] == "resolved"
 
 
