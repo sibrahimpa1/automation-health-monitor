@@ -1,0 +1,72 @@
+{
+ "A-01:auth_expired": {
+  "what": "Leads from the website stopped reaching HubSpot for most of a day.",
+  "why": "The HubSpot login behind this Zap expired, so step 3 was refused with a 401 until someone reconnected it.",
+  "fix": "The connection is back; replay the leads that were lost while it was down."
+ },
+ "A-02:schema_changed": {
+  "what": "Stripe payments are no longer turning into QuickBooks invoices.",
+  "why": "Xero now rejects the invoice because `CustomerRef` is missing at step 3.",
+  "fix": "Map the customer from step 2 into `CustomerRef`, then replay."
+ },
+ "A-03:silent_blank": {
+  "what": "New intake rows in the sheet have no email address, even though every run says success.",
+  "why": "The Typeform question was renamed, so step 2 is mapping an empty `email`.",
+  "fix": "Remap `email` in step 2, then refill the blank rows."
+ },
+ "A-04:upstream_error": {
+  "what": "Orders stopped reaching ShipStation for about 45 minutes.",
+  "why": "ShipStation returned 503 at step 3 because `warehouse_id` was invalid.",
+  "fix": "Replay the orders."
+ },
+ "A-05:rate_limit": {
+  "what": "A burst of bookings didn't become HubSpot deals.",
+  "why": "HubSpot refused the extra requests with a 429 at step 3.",
+  "fix": "Replay them slowly and add a short delay before step 3."
+ },
+ "A-06:not_found": {
+  "what": "Emailed bills stopped being filed for over a day.",
+  "why": "The Google Drive folder for this month is missing, so step 2 fails with a 404.",
+  "fix": "Recreate the Bills/2026-11 folder, then replay."
+ },
+ "A-07:bad_data": {
+  "what": "A few unsubscribes didn't reach Mailchimp.",
+  "why": "Mailchimp rejected these addresses with a 400 because they aren't valid emails.",
+  "fix": "Correct the addresses in HubSpot; retrying them as they are won't work."
+ },
+ "A-08:permission": {
+  "what": "Escalated conversations are no longer creating Jira issues.",
+  "why": "The connected Jira user lost access to the OPS project, so step 2 gets a 403.",
+  "fix": "Restore that user's access to OPS, then replay."
+ },
+ "A-09:partial_send": {
+  "what": "Payment reminders went out, but account status in HubSpot wasn't updated.",
+  "why": "HubSpot returned a 502 at step 3, after the email in step 2 had already been sent.",
+  "fix": "Replay from step 3 only, so nobody gets the reminder twice."
+ },
+ "A-10:quota": {
+  "what": "Website content updates have stopped.",
+  "why": "The Make organization ran out of operations, so step 2 can't run.",
+  "fix": "Raise the plan limit or wait for the reset, then replay."
+ },
+ "A-11:duplicate": {
+  "what": "Some referrals were reported as failed.",
+  "why": "Salesforce already had these leads and answered with a 409.",
+  "fix": "Nothing was lost. Consider using find-or-create at step 2."
+ },
+ "A-12:missed_schedule": {
+  "what": "The nightly revenue report hasn't posted for three days.",
+  "why": "The scenario stopped running on schedule, so there's no failed run to see.",
+  "fix": "Turn the schedule back on and backfill the missed days."
+ },
+ "A-13:timeout": {
+  "what": "Some signed contracts may not have an onboarding project.",
+  "why": "Asana timed out at step 2, so the project may or may not exist.",
+  "fix": "Check Asana for each contract before replaying."
+ },
+ "A-14:silent_filter": {
+  "what": "Customer ratings stopped reaching Notion, with no error anywhere.",
+  "why": "Zendesk ratings are now numbers, so the filter in step 2 stops every run.",
+  "fix": "Update the filter in step 2 to accept the new values, then replay."
+ }
+}

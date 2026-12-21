@@ -4,7 +4,7 @@ Zapier, Make and n8n automations fail quietly: a login expires, an app renames a
 
 **Live demo: https://sibrahimpa1.github.io/automation-health-monitor/**
 
-The demo runs a simulated week at a made-up agency with no API key. Try this: open the [failure after an email went out](https://sibrahimpa1.github.io/automation-health-monitor/#incident/INC-111), propose the replay and see which steps it skips. Switch people in the bottom bar to see who may approve it. The **Sources** page shows each platform's real payload and how it is read; **Admin** shows the job queue, retries, alerts, roles and the audit log.
+The demo runs a simulated week at a made-up agency with no API key. The **First shift** checklist on the wall walks you through it: play the week to see when each problem started, pick up the [failure after an email went out](https://sibrahimpa1.github.io/automation-health-monitor/#incident/INC-111), get its replay approved by someone else (switch people in the bottom bar), correct the rejected records on the [repair bench](https://sibrahimpa1.github.io/automation-health-monitor/#repair), and renew the [login that lapses first](https://sibrahimpa1.github.io/automation-health-monitor/#connections). **Sources** shows each platform's real payload; **Admin** shows jobs, alerts, keys, outgoing webhooks, incidents that came back and the morning digest.
 
 ![The status wall](docs/screenshots/wall.png)
 
@@ -26,10 +26,26 @@ Every failed run gets its own plan, shown as a grid of runs against steps:
 - **Writes carry an idempotency key**, so running a replay twice changes nothing.
 - **Timeouts are checked first**, because the record may already exist.
 - **Old notifications are held by default.** Nobody gets a "new lead!" message about last Thursday unless you ask for it.
-- **Bad records go to a dead-letter list** instead of being retried forever.
+- **Bad records go to the repair bench** instead of being retried forever (below).
 - **Rate-limited runs are paced** in small batches.
 
 ![A replay plan](docs/screenshots/replay.png)
+
+## The repair bench
+
+A record the app refused (a malformed email, say) fails again however often it is replayed. The bench lists each one with a suggested correction:
+
+- **Rules in code, never a guess.** A "rule" fix undoes a slip with one answer: spaces, a doubled `@`, a comma for a dot. A "likely" fix (a missing `.com`, a one-letter typo) only points at a domain this automation's healthy records use five or more times, and a person has to choose it. An address with nothing to go on gets no suggestion.
+- **Checked as you type**, by a browser port of the Python rules that a test keeps identical.
+- **Preview, then apply.** Apply needs the token of the exact corrections previewed. Each record is then replayed once, from the step that refused it, with notifications held. One that can't be saved is dropped with a reason.
+
+![The repair bench](docs/screenshots/repair.png)
+
+## Logins before they lapse
+
+Each login is tested on a schedule. One that fails puts its incident first; one that lapses within the warning window is announced once, with what it would stop: the automations, runs a day and money a day, counted from the last seven days. Renewing a login that still fails its test is refused.
+
+![The expiry horizon](docs/screenshots/connections.png)
 
 ## The workflow
 
@@ -42,14 +58,20 @@ open → acknowledged → fix verified → plan proposed → approved → replay
 - If an app goes down mid-replay, retry picks up only what failed.
 - One alert per incident, routed by severity, with quiet hours. P2 and P3 alerts that land at night go out in the morning digest.
 - A P1 nobody acknowledges within the escalation window pages the on-call lead through PagerDuty.
+- An incident keeps its id and state across restarts. When a settled problem comes back, it reopens as a new episode with only the new runs, and alerts again.
 
 ## The service
 
 Underneath the console is a small production-shaped service (`tripwire/service.py`, `tripwire/platform/`):
 
-- **SQLite store** for runs, incidents, alerts, settings and jobs.
+- **SQLite store** for runs, incidents, alerts, settings and jobs, with numbered migrations.
+- **Incidents that survive a restart.** Ids come from what broke (automation, step, cause), so they never shift; state, plans and approvals are stored, and an incident that comes back reopens as a new episode.
+- **An automation registry.** An automation Tripwire has never seen is added from its first run, and every replay of it needs approval until someone reviews which steps send.
 - **Background jobs with retries and idempotency.** Every webhook delivery, poll, alert, escalation and replay is a job with a key. A retried delivery or a double-clicked replay runs once; a failed Slack post retries with backoff; a payload that can never work goes straight to the error list, where the lead retries or drops it.
-- **Signed webhooks per platform** (HMAC-SHA256, secret per platform). A forged or mis-routed delivery is refused and logged.
+- **Signed webhooks per platform**: `X-Tripwire-Signature: t=<unix>,v1=<HMAC-SHA256 of "t.body">`, refused when forged or more than five minutes old. Outgoing webhooks (incident opened, reopened, resolved; login failing or expiring; records repaired) are signed the same way.
+- **API keys** (`trw_…`, stored hashed, revocable) carrying the user's role, with a rate limit per key. `X-User` works only behind your own SSO proxy with `TRIPWIRE_TRUST_X_USER=1`.
+- **A worker** (`python -m tripwire worker`) runs due jobs, polls, login checks and the morning digest on a timer. Settings are checked against ranges.
+- **Paged run search and CSV exports** of incidents, failed runs, repairs and the audit log, guarded against spreadsheet formula injection.
 - **Polling as a safety net.** Make's scenario logs and n8n's executions API are polled on a timer, so runs whose webhook never arrived are backfilled instead of lost.
 - **Roles** checked on every action, and a **hash-chained audit log**: each entry carries the hash of the one before, so an edited or deleted entry breaks the chain and the Admin page shows where.
 - **Adapters with mocks** for Zapier, Make, n8n, Slack, PagerDuty and Claude; the demo runs entirely on the mocks.
@@ -59,9 +81,9 @@ Underneath the console is a small production-shaped service (`tripwire/service.p
 
 | Role | Can |
 |---|---|
-| Lead | Everything: acknowledge, verify fixes, propose, approve, run and close; manage the error list and settings |
-| Specialist | Acknowledge, verify fixes, propose, run and close |
-| Owner | Acknowledge, and approve replays of their own automations |
+| Lead | Everything: acknowledge, verify fixes, propose, approve, run and close; repair records, renew logins, review automations; manage errors, settings and keys |
+| Specialist | Acknowledge, verify fixes, propose, run and close; repair records, renew logins, review automations |
+| Owner | Acknowledge, approve replays of their own automations, export |
 | Viewer | Read only |
 
 ## How it works
@@ -86,8 +108,11 @@ Zapier / Make / n8n webhook (signed)   +   Make / n8n API poll (backfill)
 | `tripwire/replay.py` | Per-run plans, idempotency keys, sandbox connectors |
 | `tripwire/desk.py` | Incident states, permissions and approvals |
 | `tripwire/alerts.py` | Routing, quiet hours, Slack payloads |
-| `tripwire/service.py` | Jobs, webhooks, polling, alerts, escalation, roles and audit |
-| `tripwire/platform/` | Store, job queue, roles, audit chain, mocks, logs |
+| `tripwire/repair.py` | Correction rules for refused records |
+| `tripwire/connections.py` | Login tests, expiry forecast and blast radius |
+| `tripwire/registry.py` | Automations discovered from their first run, and their review |
+| `tripwire/service.py` | Jobs, webhooks, polling, alerts, digest, escalation, incidents across restarts, roles and audit |
+| `tripwire/platform/` | Store and migrations, job queue, keys, rate limits, signatures, roles, audit chain, adapters, logs |
 | `tripwire/api.py` | FastAPI service with signed webhooks |
 | `tripwire/evals.py` | Scores everything against the planted faults |
 | `tripwire/web/` | The console |
@@ -104,28 +129,35 @@ As a service, with Docker:
 
 ```bash
 cp .env.example .env
-docker compose up --build              # http://localhost:8004/docs
+docker compose up --build              # API on http://localhost:8004/docs, plus the worker
 ```
 
 Or directly:
 
 ```bash
 pip install -e ".[live]"
-TRIPWIRE_SERVICE=1 TRIPWIRE_DB=var/tripwire.db uvicorn tripwire.api:app --port 8000
+TRIPWIRE_SERVICE=1 TRIPWIRE_DB=var/tripwire.db TRIPWIRE_BOOTSTRAP_KEY=trw_choose_a_long_secret uvicorn tripwire.api:app --port 8000
+python -m tripwire worker --every 30
 ```
+
+`TRIPWIRE_DEMO=1` starts the service with the sample week, moved so it ends yesterday. Without it the service starts empty and learns automations from the runs that arrive.
 
 | Endpoint | What it does |
 |---|---|
 | `POST /webhooks/{zapier\|make\|n8n}` | Signed run payloads, queued as jobs (a retried delivery is stored once) |
 | `POST /api/poll/{make\|n8n}` | Backfill runs whose webhook never arrived |
-| `POST /api/worker/run` | Process due jobs (run it on a timer) |
-| `POST /api/detect` | Queue alerts and escalations for new incidents |
-| `GET /incidents`, `GET /incidents/{id}` | Incidents with state, explanation, plan and result |
-| `POST /incidents/{id}/ack\|verify\|plan\|approve\|run\|close` | The workflow, checked against roles |
-| `GET /api/alerts`, `/api/errors`, `/api/audit`, `/api/logs`, `/api/health` | Admin |
-| `POST /api/errors/{job}/retry\|drop`, `PUT /api/settings/{key}` | Lead only |
+| `POST /api/worker/run` | Run due jobs, polls, login checks and the digest (what the worker does) |
+| `GET /incidents`, `GET /incidents/{id}` | Incidents with state, episode, explanation and plan; `ETag` for `If-Match` |
+| `POST /incidents/{id}/ack\|verify\|plan\|approve\|run\|close` | The workflow, checked against roles; a stale `If-Match` gets 412 |
+| `GET /incidents/{id}/records`, `POST …/records/preview\|apply`, `POST …/records/{run}/drop` | The repair bench |
+| `GET /api/automations`, `PATCH /api/automations/{id}` | Health per automation; review a discovered one |
+| `GET /api/runs?q=&automation=&status=&offset=` , `GET /api/runs/{id}` | Paged run search |
+| `GET /api/connections`, `POST /api/connections/{app}/renew` | Logins, expiry forecast and blast radius |
+| `GET /api/exports/{incidents\|failed-runs\|repairs\|audit}.csv` | Exports |
+| `GET /api/digest`, `/api/alerts`, `/api/errors`, `/api/audit`, `/api/settings`, `/api/health` | Admin |
+| `POST /api/keys`, `DELETE /api/keys/{id}`, `PUT /api/settings/{key}`, `POST /api/errors/{job}/retry\|drop` | Lead only |
 
-Point a Zapier "Webhooks by Zapier" step, a Make error handler or an n8n Error Trigger workflow at the matching webhook, signing the raw body with HMAC-SHA256 in `X-Tripwire-Signature`. The payload formats are modelled on each platform's run data; a real account needs its secrets and API tokens in `.env`, and the sandbox connectors in `replay.py` replaced with calls to your apps. `X-User` stands in for your SSO.
+Point a Zapier "Webhooks by Zapier" step, a Make error handler or an n8n Error Trigger workflow at the matching webhook, signed as above. The payload formats are modelled on each platform's run data; a real account needs its secrets and API tokens in `.env`, and the sandbox connectors in `replay.py` replaced with calls to your apps. With `TRIPWIRE_LIVE=1` and the keys set, Slack, PagerDuty and outgoing webhooks use the real endpoints.
 
 ## Design choices
 
@@ -133,7 +165,8 @@ Point a Zapier "Webhooks by Zapier" step, a Make error handler or an n8n Error T
 - **Code classifies, the model explains.** A wrong explanation is caught and replaced; a wrong classification would be a bug a test can see.
 - **Error text is untrusted.** It's passed to the model as data.
 - **A model outage never stops monitoring.** Explanations fall back to templates written in code.
-- **One screen for on-call.** The wall answers "what's broken?" at a glance, and the keyboard reaches everything (`⌘K`, `1`–`8`, `J`/`K`).
+- **One screen for on-call.** The wall answers "what's broken?" at a glance, and the keyboard reaches everything (`⌘K`, `1`–`9`, `J`/`K`, space to play the week).
+- **Corrections are rules, approvals are people.** The bench suggests; a person picks, and apply only accepts what was previewed.
 
 ## Data
 

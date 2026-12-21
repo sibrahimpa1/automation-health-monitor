@@ -271,7 +271,7 @@ def _service():
     natives = [world.shift(n, (date.today() - world.NOW.date()).days - 1) for n in world.generate()[0]] if demo else []
     svc = Service(Store(os.environ.get("TRIPWIRE_DB", "var/tripwire.db")), natives=natives, demo=demo)
     boot = os.environ.get("TRIPWIRE_BOOTSTRAP_KEY")
-    if boot:
+    if boot and not svc.keys.resolve(boot):
         svc.keys.issue("ines", "bootstrap", actor="system", token=boot)
     if demo and not svc.s.counts("runs"):
         for n in natives:

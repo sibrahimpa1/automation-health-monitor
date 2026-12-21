@@ -23,5 +23,8 @@ jobs:
         with:
           node-version: "22"
       - run: pip install pytest "fastapi<0.130" "httpx<0.29"
-      - run: python -m pytest -q
+      - name: Tests, including browser rule parity
+        run: python -m pytest -q
+      - name: Package installs with its data files
+        run: pip install . && cd /tmp && python -c "import tripwire.explain as e, pathlib; assert pathlib.Path(e.RECORDINGS).exists()"
       - run: python -m tripwire demo --site out/site/index.html
