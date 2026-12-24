@@ -4,6 +4,7 @@ from __future__ import annotations
 import math
 import re
 from datetime import datetime, timedelta
+from functools import lru_cache
 
 from .registry import match
 from .world import BY_ID, FMT, NOW
@@ -23,10 +24,11 @@ CAUSES = {
     "silent_blank": ("Silently writing blanks", "Runs report success but a required field is empty."),
     "silent_filter": ("Filter blocks everything", "Runs report nothing wrong but every one stops at the filter."),
     "missed_schedule": ("Scheduled run missing", "This automation should have run and didn't."),
+    "gone_quiet": ("Gone quiet", "It normally runs more often than this, and nothing has arrived."),
     "unknown": ("Unrecognised error", "Needs a person to look at it."),
 }
-SILENT = ("silent_blank", "silent_filter", "missed_schedule")
-BLOCKING_FIX = ("auth_expired", "permission", "schema_changed", "not_found", "quota", "silent_blank", "silent_filter", "missed_schedule")
+SILENT = ("silent_blank", "silent_filter", "missed_schedule", "gone_quiet")
+BLOCKING_FIX = ("auth_expired", "permission", "schema_changed", "not_found", "quota", "silent_blank", "silent_filter", "missed_schedule", "gone_quiet")
 
 
 def classify_error(error: dict, sent_before: bool = False) -> str:
@@ -52,6 +54,7 @@ def classify_error(error: dict, sent_before: bool = False) -> str:
     return "unknown"
 
 
+@lru_cache(maxsize=100000)
 def _t(s):
     return datetime.strptime(s, FMT)
 
@@ -139,4 +142,20 @@ def missed_runs(runs: list, now: datetime = NOW, autos: dict = BY_ID, lookback: 
             if due + timedelta(minutes=30) < now and due.strftime(FMT) >= born and d.strftime("%Y-%m-%d") not in seen:
                 out.append({"automation": aid, "due": due.strftime(FMT)})
             d += timedelta(days=1)
+    return out
+
+
+def quiet_spells(runs: list, now: datetime, autos: dict) -> dict:
+    """{automation: [when it had been quiet for longer than its limit]}, from the moment the limit was set."""
+    out = {}
+    for aid, a in autos.items():
+        if not a.get("quiet_hours"):
+            continue
+        since = a.get("quiet_since") or ""
+        ts = [_t(r["at"]) for r in runs if r["automation"] == aid] or ([_t(since)] if since else [])
+        for x, y in zip(ts, [*ts[1:], now]):
+            # one that was over the limit already when it was set counts from then; older spells don't
+            due = max((x + timedelta(hours=a["quiet_hours"])).strftime(FMT), since)
+            if due < y.strftime(FMT):
+                out.setdefault(aid, []).append(due)
     return out

@@ -19,4 +19,7 @@ def test_the_page_is_self_contained_and_only_runs_its_own_scripts(tmp_path):
     assert not re.search(r"/\*__[A-Z]+__\*/", html) and "__CSP__" not in html
     data = json.loads(re.match(r"const D=(.*);$", scripts[0], re.S).group(1))
     assert "</" not in scripts[0] and not any("cause" in c for c in data["changes"])          # the answers aren't shipped with the questions
+    drills = data["drills"]["autos"]
+    assert all(len(f["now"]) == len(data["drills"]["starts"]) for a in drills.values() for f in a["faults"].values())
+    assert all((f["watched"] is None) == (k not in a["blind"]) for a in drills.values() for k, f in a["faults"].items())     # every blind spot can be closed
     assert all(s["app"] == "Xero" for s in data["stops"]["INC-108"].values())

@@ -53,9 +53,12 @@ def facts(inc: dict, st: dict, res: dict, plan: dict | None, a: dict, owner: str
     if change:
         timeline.append({"at": change["at"], "who": change["who"], "what": change["what"]})
     timeline += [{"at": e["at"], "who": name(e["who"]), "what": e["what"][:1].upper() + e["what"][1:]} for e in log]
+    if inc["cause"] == "gone_quiet":
+        timeline[0]["what"], timeline[1]["what"] = "Quiet for too long", "Quiet for too long"
+        timeline, got, had, noop, dropped, units = timeline[:1] + (timeline[2:] if inc["first"] == inc["last"] else timeline[1:]), 0, 0, 0, 0, []
     ended = st["status"] in ("resolved", "closed")
     return {"id": inc["id"], "title": inc["title"], "severity": inc["severity"], "status": {"planned": "plan proposed"}.get(st["status"], st["status"]), "owner": owner, "first": inc["first"], "last": inc["last"],
-            "missed": bool(inc.get("missed")), "silent": inc["cause"] in SILENT, "one_off": inc["cause"] == "bad_data", "error": (inc.get("error") or {}).get("message"),
+            "missed": bool(inc.get("missed")), "quiet": inc["cause"] == "gone_quiet", "silent": inc["cause"] in SILENT, "one_off": inc["cause"] == "bad_data", "error": (inc.get("error") or {}).get("message"),
             "impact": {"runs": len(units), "value_cents": inc["value_cents"], "recovered": got, "already": had + noop, "dropped": dropped, "waiting": max(0, len(units) - got - had - noop - dropped),
                        "held": plan["held_sends"] if plan and res else 0},
             "budget": {"target": budget["target"], "used": budget["used"]},
@@ -86,6 +89,8 @@ def render(f: dict) -> str:
         unit = "scheduled run didn't start" if f["missed"] else "run was affected"
     lines = [f"# {f['id']}: {md(f['title'])}", "", f"{f['severity']}, {f['status']}. Owner: {md(f['owner'])}.", "",
              "## Impact", "", f"- {i['runs']} {unit}, from {day(f['first'])} to {day(f['last'])}." + (f" Value: {money(i['value_cents'])}." if i["value_cents"] else "")]
+    if f["quiet"]:
+        lines[-1] = f"- Nothing arrived, from {day(f['first'])}" + (f" to {day(f['last'])}." if f["first"] != f["last"] else ".")
     done = [(i["recovered"], "recovered"), (i["already"], "had gone through already"), (i["dropped"], "dropped"), (i["waiting"], "waiting")]
     lines.append("- " + (", ".join(f"{n} {w}" for n, w in done if n) or "Nothing to recover") + ".")
     lines.append(f"- Error budget at a {f['budget']['target'] * 100:g}% target: {int(f['budget']['used'] * 100 + .5)}% used this week.")

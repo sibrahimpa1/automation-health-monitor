@@ -30,6 +30,7 @@ from datetime import datetime, timedelta, timezone
 from . import budgets as BG
 from . import changes as CH
 from . import connections as CN
+from . import drill as DR
 from . import registry as RG
 from . import repair as RP
 from . import report as RT
@@ -39,7 +40,7 @@ from .desk import Denied, Desk, blank, gate
 from .detect import annotate
 from .explain import explain
 from .incidents import SEV_ORDER, build, health, signature
-from .normalize import BadPayload, normalize
+from .normalize import BadPayload, normalize, when
 from .platform import webhooks as WH
 from .platform.adapters import LiveHook, LivePagerDuty, LiveSlack, Mock, pick
 from .platform import egress
@@ -60,7 +61,7 @@ PERMISSIONS = {
     "incident.ack": ["Lead", "Specialist", "Owner"], "fix.verify": ["Lead", "Specialist"], "replay.propose": ["Lead", "Specialist"],
     "replay.approve": ["Lead", "Owner"], "replay.run": ["Lead", "Specialist"], "incident.close": ["Lead", "Specialist"],
     "cause.confirm": ["Lead", "Specialist", "Owner"], "change.record": ["Lead", "Specialist", "Owner"], "budget.edit": ["Lead", "Owner"],
-    "records.repair": ["Lead", "Specialist"], "connection.renew": ["Lead", "Specialist"], "automation.review": ["Lead", "Specialist"],
+    "records.repair": ["Lead", "Specialist"], "connection.renew": ["Lead", "Specialist"], "automation.review": ["Lead", "Specialist"], "watch.edit": ["Lead", "Specialist", "Owner"],
     "monitor.run": ["Lead", "Specialist"], "errors.manage": ["Lead"], "settings.edit": ["Lead"], "keys.manage": ["Lead"],
     "export": ["Lead", "Specialist", "Owner"], "admin.read": ["Lead", "Specialist"], "read": ["Lead", "Specialist", "Owner", "Viewer"],
 }
@@ -433,7 +434,8 @@ class Service:
             # the owner approves replays and the effects decide which need approval, so whoever runs replays can't set either alone
             why = "Someone else has to make you the owner." if new["owner"] == who != old["owner"] else \
                 "Only the ops lead can change the owner of a reviewed automation." if vetted and new["owner"] != old["owner"] else \
-                "Only the ops lead can say a step no longer sends or writes." if vetted and any(RG.weaker(a["effect"], b["effect"]) for a, b in zip(old["steps"], new["steps"])) else None
+                "Only the ops lead can say a step no longer sends or writes." if vetted and any(RG.weaker(a["effect"], b["effect"]) for a, b in zip(old["steps"], new["steps"])) else \
+                f"Only the ops lead or {world.PEOPLE[old['owner']][0]} can loosen a watch." if old["owner"] != who and any(set(a["required"]) - set(b["required"]) for a, b in zip(old["steps"], new["steps"])) else None
             if why:
                 self._deny(who, "automation.review", f"automation:{aid}", why)
                 raise Denied(why)
@@ -442,10 +444,70 @@ class Service:
         self._do(who, "automation.reviewed", f"automation:{aid}", change)
         return new
 
+    # ---------------------------------------------------------------- drills and watches
+    def _week(self, aid):
+        self.desk()
+        if aid not in self.autos:
+            raise KeyError(aid)
+        a, since = self.autos[aid], (self.now() - timedelta(days=7)).strftime(world.FMT)
+        return a, DR.heal(a, [r for r in self.runs() if r["automation"] == aid and r["at"] >= since], self.now())
+
+    def coverage(self):
+        """What is watched on every automation, and what would go wrong without anyone hearing."""
+        self.desk()
+        since = (self.now() - timedelta(days=7)).strftime(world.FMT)
+        runs = [r for r in self.runs() if r["at"] >= since]
+        return [{"name": a["name"], **DR.coverage(a, DR.heal(a, runs, self.now()), self.now())} for aid, a in self.autos.items()]
+
+    def drill(self, aid, fault, at, field=None):
+        """Break one automation on paper from `at` on and say who would have heard, and when."""
+        a, healed = self._week(aid)
+        if fault not in DR.FAULTS:
+            raise ValueError(f"A fault is one of {', '.join(DR.FAULTS)}.")
+        if not healed:
+            raise ValueError("There are no runs from the last seven days to try this on.")
+        at = when(at)
+        if not healed[0]["at"][:10] <= at[:10] or at >= self.now().strftime(world.FMT):
+            raise ValueError("Pick a moment in the last seven days.")
+        hit = DR.drill(a, healed, fault, at, self.now(), field)
+        return {"automation": aid, "fault": fault, "field": field, "at": at, "noticed": hit,
+                **DR.reach(hit, DR.times_of(healed), at, self.now().strftime(world.FMT), self.s.setting("rules"), (self.s.setting("quiet_start"), self.s.setting("quiet_end")))}
+
+    def set_watch(self, who, aid, field=None, on=True, quiet_hours=None):
+        """Watch a field that must never be empty, or how long an automation may stay quiet (0 turns that off)."""
+        self._need(who, "watch.edit", f"automation:{aid}")
+        a, healed = self._week(aid)
+        if (field is None) == (quiet_hours is None):
+            raise ValueError("Name a field, or a number of quiet hours.")
+        if quiet_hours is not None and (isinstance(quiet_hours, bool) or not isinstance(quiet_hours, int) or not 0 <= quiet_hours <= 168):
+            raise ValueError("Quiet hours are a whole number from 1 to 168, or 0 for no limit.")
+        if not isinstance(on, bool):
+            raise ValueError("on is true or false.")
+        looser = field is not None and not on or quiet_hours is not None and (a.get("quiet_hours") or 0) and (quiet_hours == 0 or quiet_hours > a["quiet_hours"])
+        if looser and USERS[who]["role"] != "Lead" and a["owner"] != who:
+            why = f"Only the ops lead or {world.PEOPLE[a['owner']][0]} can loosen a watch."
+            self._deny(who, "watch.edit", f"automation:{aid}", why)
+            raise Denied(why)
+        with self._tx():
+            self._load_autos()
+            a = self.autos[aid]
+            if field is not None:
+                steps = [k for k, s in enumerate(a["steps"]) if field in s["required"]] if not on else [f["step"] for f in DR.fields(a, healed) if f["field"] == field]
+                if not steps:
+                    raise ValueError(f"{field} isn't watched." if not on else f"{field} isn't a field this automation always writes.")
+                for k in steps:
+                    a = DR.set_field(a, k, field, on)
+            else:
+                a = {**a, "quiet_hours": quiet_hours or None, "quiet_since": self.now().strftime(world.FMT)}
+            self.s.put("automations", aid, a, status="reviewed" if a["reviewed"] else "discovered")
+            self._load_autos()
+        self._do(who, "watch.changed", f"automation:{aid}", {"field": field, "on": on} if field is not None else {"quiet_hours": quiet_hours})
+        return DR.coverage(self.autos[aid], healed, self.now())
+
     # ---------------------------------------------------------------- incidents
     @staticmethod
     def _units(inc):
-        return inc["missed"] if inc["cause"] == "missed_schedule" else inc["runs"]
+        return inc.get("missed") or inc["runs"]
 
     def _save(self, iid):
         d = self._desk
@@ -462,7 +524,7 @@ class Service:
         return rec["_version"]
 
     def desk(self):
-        """The incidents as of now. Rebuilt when a run arrives, an automation changes or an hour passes
+        """The incidents as of now. Rebuilt when a run arrives, an automation changes or five minutes pass
         (a schedule that stopped sends nothing), with ids and state from the store."""
         # what the incidents depend on, so a change made by another process (the API or the worker) is seen
         key = self._cache_key()
@@ -472,7 +534,7 @@ class Service:
 
     def _cache_key(self):
         return (tuple(self.s.x("SELECT COUNT(*), MAX(updated_at), SUM(version) FROM records WHERE collection IN ('runs', 'incidents', 'automations', 'sandbox')").fetchone()),
-               int(self.s.clock() // 3600))
+               int(self.s.clock() // 300))
 
     def _rebuild(self):
         with self._tx():
@@ -502,6 +564,10 @@ class Service:
                 if rec["result"]:
                     d.results[iid] = rec["result"]
                 now_units = [u for u in self._units(inc) if u not in set(st["handled"])]
+                if inc["cause"] == "gone_quiet" and not inc["ongoing"] and st["status"] not in ("resolved", "closed"):
+                    st.update(status="resolved", settled=self._units(inc))
+                    st["log"].append({"who": "system", "what": "resolved: it is running again", "at": self.stamp()})
+                    gone.append(iid)
                 if not now_units and st["status"] not in ("resolved", "closed"):        # the run that was missing came in late
                     st.update(status="resolved", blocked=None)
                     st["log"].append({"who": "system", "what": "resolved: nothing is left to recover", "at": self.stamp()})
@@ -529,7 +595,7 @@ class Service:
         """Keep only this episode's runs in the incident, and what follows from them."""
         if not units:
             return
-        if inc["cause"] == "missed_schedule":
+        if inc.get("missed"):
             inc.update(missed=units, first=units[0], last=units[-1])
         elif len(units) != len(inc["runs"]):
             inc.update(runs=units, first=by[units[0]]["at"], last=by[units[-1]]["at"], value_cents=sum(by[u]["steps"][0]["input"].get("amount_cents", 0) for u in units))

@@ -11,20 +11,22 @@
   }
   const runs = n => `${n} run${n === 1 ? "" : "s"}`, pct = x => Math.floor(x * 100 + .5);
   const money = c => "$" + String(Math.floor(c / 100 + .5)).replace(/\B(?=(\d{3})+$)/g, ",");
-  const SILENT = ["silent_blank", "silent_filter", "missed_schedule"], cap = s => s[0].toUpperCase() + s.slice(1);
+  const SILENT = ["silent_blank", "silent_filter", "missed_schedule", "gone_quiet"], cap = s => s[0].toUpperCase() + s.slice(1);
   function facts(inc, st, res, plan, owner, budget, change, by, name) {
-    const units = inc.missed && inc.missed.length ? inc.missed : inc.runs, out = res.results || [], n = r => out.filter(x => x.result === r).length;
-    const got = (res.recovered || 0) + Object.values(st.repaired).filter(r => r.result === "recovered").length, had = res.already || 0, noop = n("nothing to do");
-    const dropped = st.status === "closed" ? units.length - got - had - noop : Object.keys(st.discarded).length;
+    let units = inc.missed && inc.missed.length ? inc.missed : inc.runs, out = res.results || [], n = r => out.filter(x => x.result === r).length;
+    let got = (res.recovered || 0) + Object.values(st.repaired).filter(r => r.result === "recovered").length, had = res.already || 0, noop = n("nothing to do");
+    let dropped = st.status === "closed" ? units.length - got - had - noop : Object.keys(st.discarded).length;
     let back = 0;
     st.log.forEach((e, k) => { if (e.who === "system" && e.what.startsWith("came back")) back = k; });
     const log = st.log.slice(back).filter(e => e.at), word = inc.missed ? ["First run missed", "Last run missed"] : ["First failure", "Last failure"];
     const timeline = [{ at: inc.first, who: null, what: word[0] }, { at: inc.last, who: null, what: word[1] }];
+    const quiet = inc.cause === "gone_quiet";
+    if (quiet) { timeline.forEach(e => { e.what = "Quiet for too long"; }); if (inc.first === inc.last) timeline.pop(); got = had = noop = dropped = 0; units = []; }
     if (change) timeline.push({ at: change.at, who: change.who, what: change.what });
     log.forEach(e => timeline.push({ at: e.at, who: name(e.who), what: cap(e.what) }));
     const taken = log.find(e => e.who !== "system"), ended = ["resolved", "closed"].includes(st.status) && log.length ? log[log.length - 1].at : null;
     return { id: inc.id, title: inc.title, severity: inc.severity, status: st.status === "planned" ? "plan proposed" : st.status, owner, first: inc.first, last: inc.last,
-      missed: !!(inc.missed && inc.missed.length), silent: SILENT.includes(inc.cause), one_off: inc.cause === "bad_data", error: inc.error ? inc.error.message : null,
+      missed: !!(inc.missed && inc.missed.length), quiet, silent: SILENT.includes(inc.cause), one_off: inc.cause === "bad_data", error: inc.error ? inc.error.message : null,
       impact: { runs: units.length, value_cents: inc.value_cents, recovered: got, already: had + noop, dropped, waiting: Math.max(0, units.length - got - had - noop - dropped), held: plan && out.length ? plan.held_sends : 0 },
       budget: { target: budget.target, used: budget.used }, cause: change ? { what: change.what, who: change.who, at: change.at, before: change.before, after: change.after, by } : null, no_cause: by && !change ? by : null,
       timeline, acked: taken ? taken.at : null, ended };
@@ -44,6 +46,7 @@
     const unit = f.missed ? (one ? "scheduled run didn't start" : "scheduled runs didn't start") : one ? "run was affected" : "runs were affected";
     const L = [`# ${f.id}: ${md(f.title)}`, "", `${f.severity}, ${f.status}. Owner: ${md(f.owner)}.`, "", "## Impact", "",
       `- ${i.runs} ${unit}, from ${day(f.first)} to ${day(f.last)}.` + (i.value_cents ? ` Value: ${money(i.value_cents)}.` : "")];
+    if (f.quiet) L[L.length - 1] = `- Nothing arrived, from ${day(f.first)}` + (f.first !== f.last ? ` to ${day(f.last)}.` : ".");
     const done = [[i.recovered, "recovered"], [i.already, "had gone through already"], [i.dropped, "dropped"], [i.waiting, "waiting"]].filter(x => x[0]);
     L.push("- " + (done.map(([n, w]) => `${n} ${w}`).join(", ") || "Nothing to recover") + ".");
     L.push(`- Error budget at a ${+(f.budget.target * 100).toPrecision(6)}% target: ${pct(f.budget.used)}% used this week.`);

@@ -13,11 +13,11 @@ from .world import FMT
 
 KINDS = {"edit": "Edit", "app": "App change", "login": "Login", "plan": "Plan", "outage": "Outage", "bulk": "Bulk job"}
 FITS = {
-    "edit": ("schema_changed", "silent_blank", "silent_filter", "missed_schedule", "not_found", "bad_data", "quota", "duplicate"),
+    "edit": ("schema_changed", "silent_blank", "silent_filter", "missed_schedule", "gone_quiet", "not_found", "bad_data", "quota", "duplicate"),
     "app": ("schema_changed", "silent_blank", "silent_filter", "not_found", "permission", "duplicate"),
-    "login": ("auth_expired", "permission"),
-    "plan": ("quota", "rate_limit"),
-    "outage": ("upstream_error", "timeout", "partial_send", "rate_limit"),
+    "login": ("auth_expired", "permission", "gone_quiet"),
+    "plan": ("quota", "rate_limit", "gone_quiet"),
+    "outage": ("upstream_error", "timeout", "partial_send", "rate_limit", "gone_quiet"),
     "bulk": ("rate_limit", "duplicate", "quota"),
 }
 LOOKBACK_H = 72

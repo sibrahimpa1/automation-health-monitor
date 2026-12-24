@@ -5,10 +5,12 @@ import base64
 import hashlib
 import json
 import re
+from datetime import timedelta
 from pathlib import Path
 
 from . import budgets as BG
 from . import changes as CH
+from . import drill as DR
 from .alerts import DEFAULT_RULES, QUIET, slack_payload
 from .desk import ROLES
 from .detect import BLOCKING_FIX, CAUSES, SILENT
@@ -16,6 +18,9 @@ from .replay import SandboxApps, execute, plan
 from .world import AUTOMATIONS, BY_ID, CHANGES, CONNECTIONS, NOW, PEOPLE, START
 
 WEB = Path(__file__).parent / "web"
+
+
+DRILL_STARTS = [f"{START + timedelta(days=d):%Y-%m-%d}T{h}:00:00" for d in range(7) for h in ("02", "10")]
 
 
 def _slim(r):
@@ -98,9 +103,9 @@ def build(w: dict, score: dict, out: Path) -> Path:
     data = {"now": NOW.strftime("%Y-%m-%dT%H:%M"), "start": START.strftime("%Y-%m-%d"), "automations": {a["id"]: a for a in AUTOMATIONS}, "people": PEOPLE, "roles": ROLES, "causes": CAUSES, "silent": SILENT, "blocking": BLOCKING_FIX,
             "incidents": w["incidents"], "explanations": w["explanations"], "health": w["health"], "plans": plans, "outcomes": outcomes, "runs": {x: _slim(by[x]) for x in sorted(keep)},
             "recent": recent, "score": score, "rules": DEFAULT_RULES, "quiet": QUIET, "slack": {i["id"]: slack_payload(i, w["explanations"][i["id"]]) for i in w["incidents"]}, "svc": svc_payload(), "repair": repair, "conns": conns, "login_causes": list(CN.LOGIN_CAUSES),
-            "stops": stops, "changes": changes, "suspects": suspects, "windows": windows, "budgets": budgets, "targets": [f"{t:g}" for t in BG.TARGETS]}
+            "stops": stops, "changes": changes, "suspects": suspects, "windows": windows, "budgets": budgets, "drills": {"starts": DRILL_STARTS, "autos": DR.table(BY_ID, w["runs"], NOW, DRILL_STARTS)}, "targets": [f"{t:g}" for t in BG.TARGETS]}
     html = (WEB / "index.html").read_text(encoding="utf-8")
-    for mark, name in (("/*__CSS__*/", "style.css"), ("/*__ICONS__*/", "icons.js"), ("/*__GATE__*/", "gate.js"), ("/*__REPAIR__*/", "repair.js"), ("/*__REPORT__*/", "report.js"), ("/*__OPS__*/", "ops.js"), ("/*__APP__*/", "app.js")):
+    for mark, name in (("/*__CSS__*/", "style.css"), ("/*__ICONS__*/", "icons.js"), ("/*__GATE__*/", "gate.js"), ("/*__REPAIR__*/", "repair.js"), ("/*__REPORT__*/", "report.js"), ("/*__DRILL__*/", "drill.js"), ("/*__OPS__*/", "ops.js"), ("/*__APP__*/", "app.js")):
         html = html.replace(mark, (WEB / name).read_text(encoding="utf-8"))
     html = html.replace("__FONT__", base64.b64encode((WEB / "inter.woff2").read_bytes()).decode())
     html = html.replace("/*__DATA__*/null", json.dumps(data, ensure_ascii=False, separators=(",", ":")).replace("</", "<\\/"))

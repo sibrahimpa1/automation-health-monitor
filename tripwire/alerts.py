@@ -30,7 +30,8 @@ def route(inc: dict, rules=None, quiet=QUIET, autos: dict = BY_ID) -> dict:
 def slack_payload(inc: dict, explanation: dict, autos: dict = BY_ID) -> dict:
     a = autos[inc["automation"]]
     n = len(inc["runs"]) or len(inc.get("missed", []))
+    size = f"quiet for more than {a['quiet_hours']} hours" if inc["cause"] == "gone_quiet" else f"{n} {slack_text(a['object'])} runs affected"
     return {"text": f"[{inc['severity']}] {slack_text(inc['title'])}", "blocks": [
         {"type": "header", "text": {"type": "plain_text", "text": f"{inc['severity']} · {CAUSES[inc['cause']][0]}"}},
-        {"type": "section", "text": {"type": "mrkdwn", "text": f"*{slack_text(a['name'])}* · {n} {slack_text(a['object'])} runs affected\n{slack_text(explanation['why'])}\n*Next:* {slack_text(explanation['fix'])}"}}]}
+        {"type": "section", "text": {"type": "mrkdwn", "text": f"*{slack_text(a['name'])}* · {size}\n{slack_text(explanation['why'])}\n*Next:* {slack_text(explanation['fix'])}"}}]}
 

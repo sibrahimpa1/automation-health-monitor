@@ -32,7 +32,7 @@ def gate(state: dict, inc: dict, plan_: dict | None, user: str, autos: dict = BY
     out = {}
     out["ack"] = "Already resolved." if closed else "Already acknowledged." if s != "open" else None
     out["verify"] = "Already resolved." if closed else "A replay is running." if running else None if state.get("blocked") else "Not needed for this cause." if not needs_fix else "Already verified." if state["fix_verified"] else None
-    out["plan"] = "Already resolved." if closed else "A replay is running." if running else "Finish or close the replay that stopped." if stopped else "Fix and test the cause first." if needs_fix and not state["fix_verified"] else "Already replayed." if s == "replayed" else None
+    out["plan"] = "Already resolved." if closed else "A replay is running." if running else "Finish or close the replay that stopped." if stopped else "Nothing to replay. It resolves when the next run arrives." if inc["cause"] == "gone_quiet" else "Fix and test the cause first." if needs_fix and not state["fix_verified"] else "Already replayed." if s == "replayed" else None
     if closed or running or stopped or s == "replayed":
         out["approve"] = "Nothing to approve."
     elif not plan_:

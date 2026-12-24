@@ -6,7 +6,7 @@
     const o = {};
     o.ack = closed ? "Already resolved." : s !== "open" ? "Already acknowledged." : null;
     o.verify = closed ? "Already resolved." : running ? "A replay is running." : blocked ? null : !needsFix ? "Not needed for this cause." : state.fix_verified ? "Already verified." : null;
-    o.plan = closed ? "Already resolved." : running ? "A replay is running." : stopped ? "Finish or close the replay that stopped." : needsFix && !state.fix_verified ? "Fix and test the cause first." : s === "replayed" ? "Already replayed." : null;
+    o.plan = closed ? "Already resolved." : running ? "A replay is running." : stopped ? "Finish or close the replay that stopped." : inc.cause === "gone_quiet" ? "Nothing to replay. It resolves when the next run arrives." : needsFix && !state.fix_verified ? "Fix and test the cause first." : s === "replayed" ? "Already replayed." : null;
     if (closed || running || stopped || s === "replayed") o.approve = "Nothing to approve.";
     else if (!plan) o.approve = "Propose a replay plan first.";
     else if (state.approved_by) o.approve = "Already approved.";

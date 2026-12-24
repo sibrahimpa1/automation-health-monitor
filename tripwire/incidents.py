@@ -1,7 +1,7 @@
 """Thousands of runs become a short list: one incident per automation, step and cause, ranked by what it costs."""
 from __future__ import annotations
 
-from .detect import CAUSES, SILENT, _t, annotate, carried, failure_of, filter_breaks, missed_runs
+from .detect import CAUSES, SILENT, _t, annotate, carried, failure_of, filter_breaks, missed_runs, quiet_spells
 from .normalize import normalize
 from .world import BY_ID, NOW
 
@@ -52,6 +52,11 @@ def build(runs: list, now=NOW, autos: dict = BY_ID) -> list:
         a = autos[aid]
         out.append({"automation": aid, "step": 0, "cause": "missed_schedule", "field": None, "first": due[0], "last": due[-1], "ongoing": not any(r["at"] > due[-1] for r in by_auto.get(aid, ())), "runs": [], "missed": due, "value_cents": 0,
                     "error": None, "app": a["steps"][0]["app"], "action": a["steps"][0]["action"], "severity": "P1"})
+    for aid, due in quiet_spells(runs, now, autos).items():
+        a = autos[aid]
+        ongoing = not any(r["at"] > due[-1] for r in by_auto.get(aid, ()))
+        out.append({"automation": aid, "step": 0, "cause": "gone_quiet", "field": None, "first": due[0], "last": due[-1], "ongoing": ongoing, "runs": [], "missed": due, "value_cents": 0,
+                    "error": None, "app": a["steps"][0]["app"], "action": a["steps"][0]["action"], "severity": severity("gone_quiet", a, ongoing, len(due), 0)})
     out.sort(key=lambda x: (SEV_ORDER[x["severity"]], not x["ongoing"], -x["value_cents"], x["first"]))
     for i, x in enumerate(out):
         x["id"] = f"INC-{i + 101}"

@@ -13,8 +13,8 @@
 
   /* ---------- state ---------- */
   const blank = () => ({ status: "open", fix_verified: false, proposed_by: null, approved_by: null, failed: 0, episode: 1, handled: [], repaired: {}, discarded: {}, blocked: null, cause: null, attempts: 0, log: [], notify: false, planned: false, unlocked: false, res: null, edits: {} });
-  const fresh = () => ({ user: "theo", theme: "light", t: 0, rules: JSON.parse(JSON.stringify(D.rules)), quiet: D.quiet.slice(), renew: {}, targets: {}, log: [], inc: Object.fromEntries(D.incidents.map(i => [i.id, blank()])) });
-  let S = fresh(), filter = "open", chFilter = "all", trial = "", slot = SLOTS - 1, player = null, allRuns = false, pick = null, show = "all", tab = "cause";
+  const fresh = () => ({ user: "theo", theme: "light", t: 0, rules: JSON.parse(JSON.stringify(D.rules)), quiet: D.quiet.slice(), renew: {}, targets: {}, watch: {}, log: [], inc: Object.fromEntries(D.incidents.map(i => [i.id, blank()])) });
+  let S = fresh(), filter = "open", chFilter = "all", trial = "", slot = SLOTS - 1, player = null, allRuns = false, pick = null, show = "all", tab = "cause", start = 0, drilled = ["A-04", "blank:amount_cents"];
   const running = {};       // {incident: token} for the replays this tab drives
   const stored = text => { try { const o = JSON.parse(text); return o && has(U, o.user) && D.incidents.every(i => has(o.inc, i.id)) ? o : null; } catch (e) { return null; } };
   try { S = { ...S, ...stored(localStorage.getItem(KEY)) }; } catch (e) { /* no storage: start fresh */ }
@@ -65,7 +65,7 @@
   }
   function change(text, fn) {
     // undo puts back only what this changed, and only while it is still as this left it: another replay may be running
-    const parts = o => Object.fromEntries([...Object.entries(o.inc).map(([k, v]) => [`inc/${k}`, v]), ...["rules", "quiet", "renew", "targets", "log"].map(k => [k, o[k]])].map(([k, v]) => [k, JSON.stringify(v)]));
+    const parts = o => Object.fromEntries([...Object.entries(o.inc).map(([k, v]) => [`inc/${k}`, v]), ...["rules", "quiet", "renew", "targets", "watch", "log"].map(k => [k, o[k]])].map(([k, v]) => [k, JSON.stringify(v)]));
     const a = parts(S); fn(); const b = parts(S), hit = Object.keys(a).filter(k => a[k] !== b[k]);
     save(); render();
     toast(text, () => {
@@ -369,6 +369,43 @@
       <div class="g g3">${l.map(({ aid, b }) => { const no = mayTarget(aid), last = b.alerts[b.alerts.length - 1]; return `<section class="card bud"><header><div><h2><a href="#automation/${aid}">${esc(A[aid].name)}</a></h2><span class="sub">${b.bad} of ${b.total} runs failed</span></div>${last ? badge(`${last.kind === "page" ? "Paged" : "Ticket"} ${when(last.at).split(" ")[0]}`, last.kind === "page" ? "bad" : "warn", "bell") : badge("Quiet", "good")}</header><div><span class="value">${used(b.used)}</span> <span class="muted s13">of the budget used</span></div>${spark(b)}<footer>${trial ? `<span>Target ${pc(trial)}</span>` : `<label>Target<select class="field" data-target="${aid}" aria-label="Target for ${esc(A[aid].name)}" ${no ? `disabled title="${esc(no)}"` : ""}>${D.targets.map(t => `<option value="${t}" ${t === targetOf(aid) ? "selected" : ""}>${pc(t)}</option>`).join("")}</select></label>`}<span>Tue to Mon</span></footer></section>`; }).join("")}</div>`;
   }
 
+  /* ---------- drills ---------- */
+  const FAULT = { login: ["Login expires", "logins", "Login"], blank: ["Field goes blank", "silent_blank", "Field"], filter: ["Filter stops it", "silent_filter", "Filter"], stop: ["Stops running", "missed_schedule", "Stops"] };
+  const drillKeys = (aid, f) => Object.keys(D.drills.autos[aid].faults).filter(k => k.split(":")[0] === f), field = k => k.split(":")[1].replace(/_cents$/, "").replace(/_/g, " ");
+  const watched = (aid, k) => !!get(S.watch, `${aid}|${k}`);
+  function drillOf(aid, k, on = watched(aid, k)) {
+    const x = D.drills.autos[aid], r = x.faults[k], at = D.drills.starts[start];
+    const out = { closes: !!r.watched, ...window.TripwireDrill.reach((on && r.watched || r.now)[start], x.times, at, D.now + ":00", S.rules, S.quiet) };
+    return { ...out, deaf: !out.heard && out.closes && !on };       // unheard but not deaf: its alert is due after the week ends
+  }
+  const drillCells = () => Object.keys(A).flatMap(aid => Object.keys(D.drills.autos[aid].faults).map(k => ({ aid, k, ...drillOf(aid, k) })));
+  const wait = r => { const h = (Date.parse(r.heard + "Z") - Date.parse(D.drills.starts[start] + "Z")) / 36e5; return h < 1 ? `${Math.max(1, Math.round(h * 60))} min` : h < 48 ? `${Math.round(h)} h` : `${Math.round(h / 24)} days`; };
+  const worst = (aid, f) => drillKeys(aid, f).map(k => ({ k, ...drillOf(aid, k) })).sort((x, y) => y.deaf - x.deaf || (y.heard || "9").localeCompare(x.heard || "9"))[0];
+  const mayLoosen = aid => noPerm("watch.edit") || (U[S.user].role === "Lead" || A[aid].owner === S.user ? null : `Only the ops lead or ${D.people[A[aid].owner][0]} can loosen a watch.`);
+  function drills() {
+    const all = drillCells(), deaf = all.filter(x => x.deaf), fix = all.filter(x => x.closes && !watched(x.aid, x.k)), no = noPerm("watch.edit"), at = D.drills.starts[start];
+    return `${head("Fire drills", deaf.length ? `${deaf.length} of ${all.length} faults would reach nobody` : `All ${all.length} faults would reach someone`, fix.length ? `<button class="btn primary" data-watch="all" ${no ? "disabled" : ""}>${icon("shield")}Watch all ${fix.length}</button>` : badge("Everything is watched", "good", "check"))}
+      <div class="when"><span class="muted s13">If it broke on</span>${seg("day", String(start >> 1), Object.fromEntries(DAYS.map((d, k) => [k, d])), "Day it breaks")}${seg("hour", String(start & 1), { 0: "02:00", 1: "10:00" }, "Time it breaks")}</div>
+      <div class="g g-side"><section class="card flush drill" aria-label="Time until someone hears"><div class="dr dh"><span>Time until someone hears</span>${Object.values(FAULT).map(([l]) => `<span>${l}</span>`).join("")}</div>${Object.keys(A).map(aid => `<div class="dr"><a class="t" href="#automation/${aid}">${esc(A[aid].name)}</a>${Object.keys(FAULT).map(f => { const r = worst(aid, f); if (!r) return `<span class="none"><small>${FAULT[f][2]}</small>–</span>`; const n = drillKeys(aid, f).filter(k => drillOf(aid, k).deaf).length, m = drillKeys(aid, f).length; return `<button data-cell="${aid}|${r.k}" aria-pressed="${drilled[0] === aid && drilled[1].split(":")[0] === f}" class="${r.deaf ? "bad" : !r.heard || (Date.parse(r.heard + "Z") - Date.parse(at + "Z")) > 12 * 36e5 ? "warn" : "good"}" aria-label="${esc(A[aid].name)}, ${FAULT[f][0].toLowerCase()}: ${r.heard ? wait(r) : r.deaf ? "nobody hears" : "after the week ends"}"><small>${FAULT[f][2]}</small>${r.heard ? wait(r) : !r.deaf ? "Later" : f === "blank" && n < m ? `Nobody <em>${n} of ${m}</em>` : "Nobody"}</button>`; }).join("")}</div>`).join("")}</section>
+      <aside class="first stick" id="drill">${drillPanel()}</aside></div>`;
+  }
+  function drillPanel() {
+    const [aid, k] = drilled, f = k.split(":")[0], r = drillOf(aid, k), x = D.drills.autos[aid], on = watched(aid, k), better = r.closes ? drillOf(aid, k, !on) : null, no = on ? mayLoosen(aid) : noPerm("watch.edit");
+    const at = D.drills.starts[start], pos = t => Math.max(0, Math.min(100, (Date.parse(t + "Z") - T0) / (Date.parse(D.now + ":00Z") - T0) * 100)), a = pos(at), b = r.heard ? pos(r.heard) : 100, keys = drillKeys(aid, f);
+    return `<section class="card hero">${badge(FAULT[f][0], "", FAULT[f][1])}<h2>${esc(A[aid].name)}</h2>
+      ${keys.length > 1 ? `<div class="picks" role="group" aria-label="Field">${keys.map(q => `<button data-cell="${aid}|${q}" aria-pressed="${q === k}">${esc(field(q))}</button>`).join("")}</div>` : ""}
+      <div class="big">${r.heard ? wait(r) : r.deaf ? "Nobody hears" : "After this week"}</div><p class="muted">${r.heard ? `${r.channel === "digest" ? "In the digest" : esc(r.channel)}, ${when(r.heard)}` : `Broken since ${when(at)}`}</p>
+      <div class="burn" role="img" aria-label="${r.heard ? `Broken from ${when(at)} until ${when(r.heard)}` : `Broken from ${when(at)} to the end of the week`}"><i style="left:${a}%;width:${Math.max(1.5, b - a)}%"></i>${r.heard ? `<b style="left:${Math.max(b, a + 1.5)}%"></b>` : ""}</div>
+      <div class="facts2"><div><b>${r.lost}</b><span>${r.lost === 1 ? "run" : "runs"} hit${r.heard ? " by then" : ""}</span></div><div><b>${A[aid].value ? money(r.value_cents) : "–"}</b><span>at stake</span></div></div>
+      ${better ? on ? `<p class="s13">${icon("check", "sm")} Watched. Before: ${better.heard ? wait(better) : `nobody, ${plural(better.lost, "run")} hit`}</p><div class="acts"><button class="btn ghost" data-watch="${aid}|${k}" ${no ? "disabled" : ""}>Stop watching</button></div>`
+        : `<div class="acts"><button class="btn" data-watch="${aid}|${k}" ${no ? "disabled" : ""}>${f === "stop" ? `Alert after ${x.suggested_hours} quiet hours` : `Alert when ${esc(field(k))} is empty`}</button></div><p class="s13 then">${better.heard ? `Heard in ${wait(better)}, ${plural(better.lost, "run")} hit. ` : ""}No false alarms this week.</p>` : ""}${no && better ? `<p class="why">${esc(no)}</p>` : ""}</section>`;
+  }
+  function setWatch(v) {
+    const list = v === "all" ? drillCells().filter(x => x.closes && !watched(x.aid, x.k)).map(x => `${x.aid}|${x.k}`) : [v], off = v !== "all" && !!get(S.watch, v), aid = v.split("|")[0], no = off ? mayLoosen(aid) : noPerm("watch.edit");
+    if (no) return toast(no);
+    change(off ? "Not watched any more." : v === "all" ? `${plural(list.length, "watch").replace("watchs", "watches")} on.` : "Watched from now on.", () => { list.forEach(k => { if (off) delete S.watch[k]; else S.watch[k] = true; }); log(null, off ? `stopped a watch on ${A[aid].name}` : v === "all" ? `turned on ${list.length} watches` : `turned on a watch on ${A[aid].name}`); });
+  }
+
   /* ---------- logins ---------- */
   const NOWD = Date.parse(D.now.slice(0, 10) + "T00:00:00Z");
   function logins() {
@@ -411,19 +448,20 @@
   }
 
   /* ---------- shell ---------- */
-  const VIEWS = { wall: ["Overview", "overview"], incidents: ["Incidents", "incidents"], changes: ["Changes", "changes"], budgets: ["Budgets", "budgets"], connections: ["Logins", "logins"], alerts: ["Settings", "settings"] };
+  const VIEWS = { wall: ["Overview", "overview"], incidents: ["Incidents", "incidents"], changes: ["Changes", "changes"], drills: ["Drills", "drill"], budgets: ["Budgets", "budgets"], connections: ["Logins", "logins"] };
   const ALIAS = { settings: "alerts", logins: "connections", activity: "log", access: "admin", checks: "proof" };
   const here = () => { const [v, id] = location.hash.slice(1).split("/").map(x => { try { return decodeURIComponent(x); } catch (e) { return x; } }); return [get(ALIAS, v) || v || "wall", id]; };
-  const DRAW = { wall, incidents, incident, repair: bench, changes, budgets, connections: logins, automation, run: runView, report };
+  const DRAW = { wall, incidents, incident, repair: bench, changes, drills, budgets, connections: logins, automation, run: runView, report };
   function dock(v) {
     const on = has(SETTINGS, v) ? "alerts" : { incident: "incidents", repair: "incidents", report: "incidents", automation: "wall", run: "incidents" }[v] || v, n = D.incidents.filter(isOpen).length, u = U[S.user];
     $("#dock").innerHTML = `<a class="logo" href="#wall"><span class="mark">${icon("mark")}</span>Tripwire</a><button class="finder" data-find aria-label="Find">${icon("find")}<span>Find</span><kbd>/</kbd></button>
       <nav class="nav" aria-label="Main">${Object.entries(VIEWS).map(([k, [l, ic]]) => `<a href="#${k}" ${k === on ? 'aria-current="page"' : ""}><span class="ico">${icon(ic)}</span>${l}${k === "incidents" && n ? `<span class="count">${n}</span>` : ""}</a>`).join("")}</nav>
+      <a class="set" href="#alerts" ${on === "alerts" ? 'aria-current="page"' : ""}><span class="ico">${icon("settings")}</span>Settings</a>
       <div class="foot"><div class="who"><span class="avatar">${esc(initials(u.name))}</span><span><b>${esc(u.name)}</b><small>${esc(u.role)}</small></span><select id="user" aria-label="Working as">${Object.entries(U).map(([k, x]) => `<option value="${k}" ${k === S.user ? "selected" : ""}>${esc(x.name)}, ${esc(x.role.toLowerCase())}</option>`).join("")}</select></div><button class="dots" data-menu aria-label="Demo" aria-expanded="false" aria-controls="menu">${icon("dots")}</button></div>`;
   }
   let lastView = null;
   function render() {
-    const [v, id] = here(), draw = get(DRAW, v), a = document.activeElement, mem = a && a !== document.body ? ["id", "data-a", "data-target", "data-rule", "data-quiet", "data-filter", "data-ch", "data-trial", "data-cause", "data-renew", "data-edit", "data-show", "data-tab", "data-pick"].filter(k => a.hasAttribute(k)).map(k => `[${k}="${CSS.escape(a.getAttribute(k))}"]`).join("") + (a.dataset.k ? `[data-k="${a.dataset.k}"]` : "") : "";
+    const [v, id] = here(), draw = get(DRAW, v), a = document.activeElement, mem = a && a !== document.body ? ["id", "data-a", "data-target", "data-rule", "data-quiet", "data-filter", "data-ch", "data-trial", "data-cause", "data-renew", "data-edit", "data-show", "data-tab", "data-pick", "data-cell", "data-day", "data-hour", "data-watch"].filter(k => a.hasAttribute(k)).map(k => `[${k}="${CSS.escape(a.getAttribute(k))}"]`).join("") + (a.dataset.k ? `[data-k="${a.dataset.k}"]` : "") : "";
     const to = `${v}/${id || ""}`;
     if (lastView !== to) { allRuns = false; tab = v === "incident" && get(INC, id) && ["running", "halted", "blocked"].includes(stepOf(INC[id])) ? "runs" : "cause"; }
     document.documentElement.dataset.theme = S.theme;
@@ -437,7 +475,7 @@
     $$("#main .seg").forEach(g => { const on = $("[aria-current],[aria-pressed=true]", g); if (on && g.scrollWidth > g.clientWidth) g.scrollLeft = on.offsetLeft - g.offsetLeft - (g.clientWidth - on.offsetWidth) / 2; });
     lastView = to; tip();
   }
-  const PAGES = [...Object.entries(VIEWS).filter(([k]) => k !== "alerts").map(([k, [l]]) => [l, "", `#${k}`]), ...Object.entries(SETTINGS).map(([k, l]) => [l, "Settings", `#${k}`]), ...D.incidents.map(i => [D.causes[i.cause][0], i.id, `#incident/${i.id}`, A[i.automation].name]), ...Object.values(A).map(a => [a.name, PLATFORM[a.platform], `#automation/${a.id}`, a.steps.map(s => s.app).join(" ")]), ...Object.keys(D.runs).map(r => [r, "Run", `#run/${r}`])];
+  const PAGES = [...Object.entries(VIEWS).map(([k, [l]]) => [l, "", `#${k}`]), ...Object.entries(SETTINGS).map(([k, l]) => [l, "Settings", `#${k}`]), ...D.incidents.map(i => [D.causes[i.cause][0], i.id, `#incident/${i.id}`, A[i.automation].name]), ...Object.values(A).map(a => [a.name, PLATFORM[a.platform], `#automation/${a.id}`, a.steps.map(s => s.app).join(" ")]), ...Object.keys(D.runs).map(r => [r, "Run", `#run/${r}`])];
   function find() {
     const d = $("#dlg"); let on = 0;
     d.className = "find"; d.removeAttribute("aria-labelledby"); d.setAttribute("aria-label", "Find");
@@ -450,7 +488,7 @@
   }
   function menu(open) {
     const m = $("#menu"), b = $("[data-menu]"); m.hidden = !open; b.setAttribute("aria-expanded", open);
-    if (open) { const dark = S.theme === "dark"; m.innerHTML = `<p>A made-up company with simulated apps. Replays run faster than real ones.</p><a href="${GITHUB}">${icon("code")}Code on GitHub</a><button data-theme-to="${dark ? "light" : "dark"}">${icon(dark ? "sun" : "moon")}${dark ? "Light" : "Dark"} theme</button><button data-reset>${icon("reset")}Start over</button>`; $("a", m).focus(); }
+    if (open) { const dark = S.theme === "dark"; m.innerHTML = `<p>A made-up company with simulated apps. Replays run faster than real ones.</p><a class="phone" href="#alerts">${icon("settings")}Settings</a><a href="${GITHUB}">${icon("code")}Code on GitHub</a><button data-theme-to="${dark ? "light" : "dark"}">${icon(dark ? "sun" : "moon")}${dark ? "Light" : "Dark"} theme</button><button data-reset>${icon("reset")}Start over</button>`; $$("a", m).find(x => x.offsetParent).focus(); }
   }
   function tip(text, x, y) {
     const t = $("#tip"); t.hidden = !text; if (!text) return;
@@ -483,6 +521,10 @@
     if ("cause" in d) { const id = here()[1], c = d.cause; return change(c === "none" ? "Noted: none of these changes." : c ? "Cause confirmed." : "Taken back.", () => { S.inc[id].cause = c ? { change: c, by: S.user, at: now() } : null; log(id, c === "none" ? "said none of the changes caused it" : c ? `confirmed the cause: ${CHG[c].what}` : "took back the confirmed cause"); }); }
     if (d.filter) { filter = filter === d.filter && t.classList.contains("stage") ? "open" : d.filter; return render(); }
     if (d.ch) { chFilter = d.ch; return render(); }
+    if (d.day) { start = +d.day * 2 + (start & 1); return render(); }
+    if (d.hour) { start = (start & ~1) + +d.hour; return render(); }
+    if (d.cell) { drilled = d.cell.split("|"); render(); if (innerWidth <= 1100) $("#drill").scrollIntoView({ block: "nearest" }); return; }
+    if (d.watch) return setWatch(d.watch);
     if ("trial" in d) { trial = d.trial; return render(); }
     if ("all" in d) { allRuns = true; $("#grid").innerHTML = grid(INC[here()[1]]); return $("#grid .scroll").focus(); }
     if (d.copy) { const md = R.render(factsOf(d.copy)); return (navigator.clipboard ? navigator.clipboard.writeText(md) : Promise.reject()).then(() => toast("Report copied as Markdown."), () => toast("The browser blocked copying. Download it instead.")); }

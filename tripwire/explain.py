@@ -27,6 +27,7 @@ FIX = {
     "silent_blank": "Remap {field} in step {step}, then refill the rows written while it was blank.",
     "silent_filter": "Update the filter condition in step {step} to match the new values.",
     "missed_schedule": "Turn the schedule back on and backfill the missed days.",
+    "gone_quiet": "Check that it is switched on and that {app} still sends to it.",
     "unknown": "Open a failed run and read the raw error.",
 }
 
@@ -39,6 +40,8 @@ def _ctx(inc, autos=BY_ID):
 def code_explanation(inc: dict, autos: dict = BY_ID) -> dict:
     title, why = CAUSES[inc["cause"]]
     n = len(inc["runs"]) or len(inc.get("missed", []))
+    if inc["cause"] == "gone_quiet":
+        return {"what": f"{autos[inc['automation']]['name']}: nothing has arrived for {autos[inc['automation']]['quiet_hours']} hours.", "why": why, "fix": FIX["gone_quiet"].format(**_ctx(inc, autos))}
     unit = "missed runs" if inc["cause"] == "missed_schedule" else "runs"
     return {"what": f"{autos[inc['automation']]['name']}: {n} {unit} affected at step {inc['step'] + 1} ({inc['app']}, {inc['action']}).", "why": why, "fix": FIX[inc["cause"]].format(**_ctx(inc, autos))}
 

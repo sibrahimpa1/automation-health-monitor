@@ -267,6 +267,18 @@ def make_app(svc=None, trust_x_user=None):
     def review(aid: str, change: dict = Body(...), who: str = Depends(actor)):
         return guard(svc.review_automation, who, aid, change)
 
+    @app.get("/api/drills")
+    def coverage(who: str = Depends(reader)):
+        return svc.coverage()
+
+    @app.post("/api/drills")
+    def drill(automation: str = Body(...), fault: str = Body(...), at: str = Body(...), field: str = Body(None), who: str = Depends(reader)):
+        return guard(svc.drill, automation, fault, at, field)
+
+    @app.put("/api/automations/{aid}/watch")
+    def watch(aid: str, field: str = Body(None), on: bool = Body(True), quiet_hours: int = Body(None), who: str = Depends(actor)):
+        return guard(svc.set_watch, who, aid, field, on, quiet_hours)
+
     @app.get("/api/runs")
     def runs(automation: str = None, status: str = None, platform: str = None, q: str = None, offset: int = 0, limit: int = 25, who: str = Depends(reader)):
         return svc.runs_page(automation, status, platform, q, offset, limit)
