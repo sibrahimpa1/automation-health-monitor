@@ -1,6 +1,6 @@
-/* A signal-yellow band over cool steel, one wire per automation. Black is for actions, red only for what fails now. */
-:root{--bg:#dde2e6;--up:#eef1f3;--up2:#cbd2d8;--line:#b4bdc5;--ink:#14181c;--ink2:#3b444c;--mute:#525c65;--act:#14181c;--on-act:#fff;--band:#ffd11a;--on-band:#14181c;--band-mute:#6a5300;--bad:#b3270a;--bar:#dc3a14;--ok:#1d5b48;--wire:#77828c;--sans:"Avenir Next","Segoe UI Variable Text","Segoe UI",system-ui,sans-serif;--mono:ui-monospace,"SF Mono",Menlo,Consolas,monospace;color-scheme:light}
-:root[data-theme=dark]{--bg:#232b32;--up:#2e3840;--up2:#3d4952;--line:#46535d;--ink:#f2f5f7;--ink2:#c6d0d8;--mute:#a3afb9;--act:#ffd11a;--on-act:#14181c;--bad:#ff9379;--bar:#ff6a48;--ok:#8fd3b6;--wire:#7c8a96;color-scheme:dark}
+/* A plum band over pale grey, one wire per automation. Plum is for actions, red only for what fails now. */
+:root{--bg:#ebe7ea;--up:#f8f6f7;--up2:#dad1d8;--line:#c6b5c3;--ink:#24131f;--ink2:#523f4e;--mute:#665262;--act:#5a1f55;--on-act:#ffffff;--band:#5a1f55;--on-band:#ffffff;--band-mute:#d3a9ce;--bad:#b3270a;--bar:#dc3a14;--ok:#1d5b48;--wire:#8b7587;--sans:"Avenir Next","Segoe UI Variable Text","Segoe UI",system-ui,sans-serif;--mono:ui-monospace,"SF Mono",Menlo,Consolas,monospace;color-scheme:light}
+:root[data-theme=dark]{--bg:#2b1d2a;--up:#3a2939;--up2:#4d394b;--line:#5d475a;--ink:#f8f1f6;--ink2:#dccbd8;--mute:#bfa9ba;--act:#efb8e6;--on-act:#24131f;--bad:#ff9b82;--bar:#ff6a48;--ok:#8fd3b6;--wire:#96809a;color-scheme:dark;--band:#6d2a67;--on-band:#ffffff;--band-mute:#e0b9db}
 *{box-sizing:border-box}
 html{scroll-padding-top:110px}
 body{margin:0;background:var(--bg);color:var(--ink);font:15px/1.45 var(--sans);font-variant-numeric:tabular-nums;-webkit-text-size-adjust:100%}
@@ -54,7 +54,7 @@ label.f{display:block;font-size:13px;color:var(--ink2);margin-bottom:4px}.f+inpu
 #dock .brand{display:flex;align-items:center;gap:8px;font-weight:700;text-decoration:none}
 #dock .to{font-size:30px;line-height:1.2;font-weight:600;letter-spacing:-.02em;text-decoration:none;color:var(--band-mute);white-space:nowrap}#dock .to:hover,#dock .to[aria-current]{color:var(--on-band)}
 #dock .to small{font-size:15px;letter-spacing:0;margin-left:4px;line-height:0;vertical-align:.5em}
-#dock .side{display:flex;align-items:center;gap:6px}#dock select{background:none;border-color:transparent;max-width:250px;text-overflow:ellipsis}#dock select:hover{border-color:var(--band-mute)}#dock option{background:var(--up);color:var(--ink)}#dock .icon:hover{background:#0001}#dock .txt{color:var(--on-band);text-decoration-color:var(--band-mute)}#dock :focus-visible{outline-color:var(--on-band)}
+#dock .side{display:flex;align-items:center;gap:6px}#dock select{background:none;border-color:transparent;max-width:250px;text-overflow:ellipsis}#dock select:hover{border-color:var(--band-mute)}#dock option{background:var(--up);color:var(--ink)}#dock .icon:hover{background:#fff2}#dock .txt{color:var(--on-band);text-decoration-color:var(--band-mute)}#dock :focus-visible{outline-color:var(--on-band)}
 #menu{position:fixed;right:24px;top:52px;background:var(--up);border:1px solid var(--line);border-radius:8px;padding:14px 16px;width:270px;z-index:30;box-shadow:0 12px 40px #0008}#menu ul{margin-top:10px;display:grid;gap:4px}
 
 /* tables */
