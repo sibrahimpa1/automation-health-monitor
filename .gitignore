@@ -8,3 +8,4 @@ site/
 *.sqlite
 .DS_Store
 var/
+build/

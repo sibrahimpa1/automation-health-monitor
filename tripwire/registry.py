@@ -21,6 +21,40 @@ def infer_effect(index: int, action: str) -> str:
     return "read" if READ.search(action) and not WRITE.search(action) else "write"
 
 
+def shape(steps: list) -> list:
+    return [[s["app"], s["action"]] for s in steps]
+
+
+def match(steps: list, known: list) -> list:
+    """Each step's effect and required fields, found by what the step is and not by where it sits. Somebody
+    inserting a step moves the ones after it, and a "send" read as a harmless write would go out twice."""
+    out, used = [], set()
+    for i, s in enumerate(steps):
+        same = [k for k, d in enumerate(known) if k not in used and (d["app"], d["action"]) == (s["app"], s["action"])]
+        k = i if i in same else same[0] if same else None
+        if k is None:
+            out.append({"app": s["app"], "action": s["action"], "effect": infer_effect(i, s["action"]), "required": []})
+        else:
+            used.add(k)
+            out.append(known[k])
+    return out
+
+
+def reshaped(a: dict, run: dict) -> dict | None:
+    """The automation with the steps this run shows, or None if nothing changed. A run that lists only its
+    first steps, or one older than the last change, proves nothing."""
+    now, was = shape(run["steps"]), shape(a["steps"])
+    if now == was[:len(now)] or run["at"] <= (a.get("shape_at") or ""):
+        return None
+    steps = [{"app": d["app"], "action": d["action"], "effect": d["effect"], "required": list(d.get("required") or [])} for d in match(run["steps"], a["steps"])]
+    return {**a, "steps": steps, "reviewed": False, "shape_at": run["at"]}
+
+
+def weaker(old: str, new: str) -> bool:
+    """Whether calling a step `new` instead of `old` makes a replay of it easier to start."""
+    return EFFECTS.index(new) < EFFECTS.index(old)
+
+
 def name_of(payload: dict) -> str | None:
     return payload.get("zap_title") or payload.get("scenarioName") or (payload.get("workflowData") or {}).get("name")
 
@@ -37,13 +71,13 @@ def edited(a: dict, change: dict, people) -> dict:
     if extra:
         raise ValueError(f"Can't change {', '.join(sorted(extra))}.")
     out = {**a, "steps": [dict(s) for s in a["steps"]]}
-    if "owner" in change and change["owner"] not in people:
+    if "owner" in change and (not isinstance(change["owner"], str) or change["owner"] not in people):
         raise ValueError(f"Unknown owner {change['owner']}.")
     if change.get("schedule") and not re.match(r"^([01]\d|2[0-3]):[0-5]\d$", str(change["schedule"])):
         raise ValueError("A schedule is a time like 06:00, or empty.")
     for k in ("name", "object"):
-        if k in change and not str(change[k] or "").strip():
-            raise ValueError(f"The {k} can't be empty.")
+        if k in change and not (isinstance(change[k], str) and change[k].strip() and len(change[k]) <= 200):
+            raise ValueError(f"The {k} has to be text and can't be empty.")
     for k, values, ok in (("effects", change.get("effects"), lambda v: v in EFFECTS), ("required", change.get("required"), lambda v: isinstance(v, list) and all(isinstance(f, str) for f in v))):
         if values is None:
             continue

@@ -34,7 +34,7 @@ def fresh(path=":memory:", t=None):
 
 def test_migrations_are_numbered_and_run_once(tmp_path):
     s = Store(str(tmp_path / "t.db"))
-    assert s.schema_version() == SCHEMA_VERSION == 3
+    assert s.schema_version() == SCHEMA_VERSION == 4
     assert Store(str(tmp_path / "t.db")).migrate() == []
 
 
@@ -248,6 +248,6 @@ def test_api_keys_and_rate_limits():
 
 def test_demo_run_story_holds(svc):
     sn = svc.snapshot()
-    assert sn["audit_ok"]["ok"] and sn["schema_version"] == 3
+    assert sn["audit_ok"]["ok"] and sn["schema_version"] == 4
     assert sum(a["action"] == "webhook.refused" for a in sn["audit"]) == 2
     assert [k["user_id"] for k in sn["keys"]] == ["ines", "theo", "kai"] and sn["keys"][2]["revoked_at"]

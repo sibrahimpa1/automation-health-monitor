@@ -6,6 +6,7 @@ import os
 import sqlite3
 import threading
 import time
+from contextlib import contextmanager
 
 SCHEMA = [
     """CREATE TABLE IF NOT EXISTS records (
@@ -35,6 +36,7 @@ MIGRATIONS = [
          "CREATE INDEX IF NOT EXISTS api_keys_user ON api_keys (user_id)"]),
     (3, ["CREATE INDEX IF NOT EXISTS records_updated ON records (collection, updated_at)",
          "CREATE INDEX IF NOT EXISTS audit_action ON audit (action, seq)"]),
+    (4, ["ALTER TABLE jobs ADD COLUMN lease_until REAL"]),
 ]
 SCHEMA_VERSION = MIGRATIONS[-1][0]
 
@@ -48,33 +50,48 @@ class Store:
         self.path, self.clock = path, clock
         if path != ":memory:":
             os.makedirs(os.path.dirname(os.path.abspath(path)), exist_ok=True)
-        self.db = sqlite3.connect(path, check_same_thread=False, isolation_level=None)
+        self.db = sqlite3.connect(path, check_same_thread=False, isolation_level=None, timeout=15)
         self.db.row_factory = sqlite3.Row
-        self.lock = threading.RLock()
+        self.db.execute("PRAGMA journal_mode=WAL")     # the API and the worker read and write the same file
+        self.lock, self._depth = threading.RLock(), 0
         self.migrate()
 
     def migrate(self):
         """Apply every migration not yet recorded. Returns the versions applied now."""
         applied = []
-        with self.lock:
+        with self.tx():         # two processes starting together: the second waits, then finds nothing to do
             self.db.execute("CREATE TABLE IF NOT EXISTS schema_migrations (version INTEGER PRIMARY KEY, applied_at REAL NOT NULL)")
             done = {r[0] for r in self.db.execute("SELECT version FROM schema_migrations")}
             for version, statements in MIGRATIONS:
                 if version in done:
                     continue
-                self.db.execute("BEGIN")
-                try:
-                    for sql in statements:
-                        self.db.execute(sql)
-                    self.db.execute("INSERT INTO schema_migrations VALUES (?,?)", (version, self.clock()))
-                    self.db.execute("DELETE FROM schema_version")
-                    self.db.execute("INSERT INTO schema_version VALUES (?)", (version,))
-                    self.db.execute("COMMIT")
-                except Exception:
-                    self.db.execute("ROLLBACK")
-                    raise
+                for sql in statements:
+                    self.db.execute(sql)
+                self.db.execute("INSERT INTO schema_migrations VALUES (?,?)", (version, self.clock()))
+                self.db.execute("DELETE FROM schema_version")
+                self.db.execute("INSERT INTO schema_version VALUES (?)", (version,))
                 applied.append(version)
         return applied
+
+    @contextmanager
+    def tx(self):
+        """Everything inside is saved together or not at all, and no other thread or process writes in
+        between. Nested use joins the outer transaction."""
+        with self.lock:
+            if self._depth:
+                yield
+                return
+            self.db.execute("BEGIN IMMEDIATE")
+            self._depth = 1
+            try:
+                yield
+            except BaseException:
+                self.db.execute("ROLLBACK")
+                raise
+            else:
+                self.db.execute("COMMIT")
+            finally:
+                self._depth = 0
 
     def schema_version(self):
         return self.x("SELECT MAX(version) FROM schema_migrations").fetchone()[0]
@@ -86,7 +103,7 @@ class Store:
     # records
     def put(self, collection, id, data, status=None, expect_version=None):
         now = self.clock()
-        with self.lock:
+        with self.tx():
             row = self.db.execute("SELECT version FROM records WHERE collection=? AND id=?", (collection, id)).fetchone()
             if row is None:
                 self.db.execute("INSERT INTO records VALUES (?,?,?,?,1,?,?)", (collection, id, status, json.dumps(data), now, now))

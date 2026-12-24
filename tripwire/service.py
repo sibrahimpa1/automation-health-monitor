@@ -24,13 +24,14 @@ import io
 import json
 import logging
 import os
+from contextlib import contextmanager
 from datetime import datetime, timedelta, timezone
 
 from . import connections as CN
 from . import registry as RG
 from . import repair as RP
 from . import world
-from .alerts import DEFAULT_RULES, in_quiet, slack_payload
+from .alerts import DEFAULT_RULES, in_quiet, slack_payload, slack_text
 from .desk import Denied, Desk, blank, gate
 from .detect import annotate
 from .explain import explain
@@ -38,6 +39,7 @@ from .incidents import build, health, signature
 from .normalize import BadPayload, normalize
 from .platform import webhooks as WH
 from .platform.adapters import LiveHook, LivePagerDuty, LiveSlack, Mock, pick
+from .platform import egress
 from .platform.audit import Audit
 from .platform.auth import Forbidden, Roles
 from .platform.jobs import Jobs, Permanent
@@ -56,7 +58,7 @@ PERMISSIONS = {
     "replay.approve": ["Lead", "Owner"], "replay.run": ["Lead", "Specialist"], "incident.close": ["Lead", "Specialist"],
     "records.repair": ["Lead", "Specialist"], "connection.renew": ["Lead", "Specialist"], "automation.review": ["Lead", "Specialist"],
     "monitor.run": ["Lead", "Specialist"], "errors.manage": ["Lead"], "settings.edit": ["Lead"], "keys.manage": ["Lead"],
-    "export": ["Lead", "Specialist", "Owner"], "read": ["Lead", "Specialist", "Owner", "Viewer"],
+    "export": ["Lead", "Specialist", "Owner"], "admin.read": ["Lead", "Specialist"], "read": ["Lead", "Specialist", "Owner", "Viewer"],
 }
 DEFAULT_SETTINGS = {"quiet_start": 20, "quiet_end": 7, "escalate_minutes": 30, "poll_minutes": 60, "check_minutes": 60, "warn_days": 7, "window_days": 30, "max_attempts": 4,
                     "rate_limit_per_minute": 120, "webhook_url": "https://hooks.brightwell.example/tripwire", "rules": DEFAULT_RULES,
@@ -64,6 +66,8 @@ DEFAULT_SETTINGS = {"quiet_start": 20, "quiet_end": 7, "escalate_minutes": 30, "
 RANGES = {"quiet_start": (0, 23), "quiet_end": (0, 23), "escalate_minutes": (5, 240), "poll_minutes": (5, 1440), "check_minutes": (5, 1440), "warn_days": (1, 60),
           "window_days": (7, 90), "max_attempts": (1, 10), "rate_limit_per_minute": (10, 6000)}
 SECRETS = ("zapier_secret", "make_secret", "n8n_secret", "webhook_secret")
+DEMO_ONLY = SECRETS + ("webhook_url",)      # sample values that a real install must never start with
+MAX_BODY = 1_000_000
 PLATFORMS = ("zapier", "make", "n8n")
 POLLABLE = {"make": "GET /api/v2/scenarios/{id}/logs", "n8n": "GET /api/v1/executions?includeData=true"}
 EVENTS = {"incident.opened": "A new problem was found", "incident.reopened": "A settled problem came back", "incident.resolved": "Every affected run is recovered or settled",
@@ -79,8 +83,11 @@ def check_setting(key, value):
         if isinstance(value, bool) or not isinstance(value, int) or not lo <= value <= hi:
             raise ValueError(f"{key} must be a whole number from {lo} to {hi}.")
     elif key == "webhook_url":
-        if value and not str(value).startswith("https://"):
-            raise ValueError("webhook_url must start with https://, or be empty to turn outgoing webhooks off.")
+        if value:
+            try:
+                egress.check(value)
+            except egress.Blocked as e:
+                raise ValueError(f"webhook_url: {e} Leave it empty to turn outgoing webhooks off.")
     elif key == "rules":
         if not isinstance(value, dict) or set(value) != set(DEFAULT_RULES):
             raise ValueError("rules needs P1, P2 and P3.")
@@ -90,7 +97,7 @@ def check_setting(key, value):
                 raise ValueError(f"{sev}: channel is \"digest\" or a #channel; mention_owner and ignore_quiet are true or false.")
         if value["P1"]["channel"] == "digest":
             raise ValueError("P1 can't wait for the digest.")
-    elif key in SECRETS and len(str(value)) < 16:
+    elif key in SECRETS and (not isinstance(value, str) or len(value) < 16):
         raise ValueError("A webhook secret needs at least 16 characters.")
     return value
 
@@ -113,7 +120,7 @@ def _csv(header, rows):
     w = csv.writer(f, lineterminator="\n")
     w.writerow(header)
     for r in rows:
-        w.writerow(["'" + c if isinstance(c, str) and c[:1] in "=+-@\t" else c for c in r])
+        w.writerow(["'" + c if isinstance(c, str) and (c[:1] in ("\t", "\r", "\n") or c.lstrip()[:1] in ("=", "+", "-", "@")) else c for c in r])
     return f.getvalue()
 
 
@@ -122,7 +129,7 @@ class Service:
     empty and learns its automations from the runs that arrive."""
 
     def __init__(self, store=None, natives=None, demo=True, key_token=None):
-        self.s = store or Store()
+        self.s, self.demo = store or Store(), demo
         self.audit = Audit(self.s)
         self.jobs = Jobs(self.s, self.audit, base_delay=60)
         self.roles = Roles(USERS, PERMISSIONS)
@@ -133,10 +140,11 @@ class Service:
         self.adapters = {"Zapier": Mock("Zapier"), "Make": Mock("Make", listing), "n8n": Mock("n8n", listing),
                          "Slack": pick("Slack", ENV["Slack"], Mock("Slack"), LiveSlack), "PagerDuty": pick("PagerDuty", ENV["PagerDuty"], Mock("PagerDuty"), LivePagerDuty),
                          "Claude": Mock("Claude (recorded explanations)"), "Outgoing webhooks": pick("Outgoing webhooks", ENV["Outgoing webhooks"], Mock("Outgoing webhooks"), LiveHook)}
-        self._desk, self._key, self._domains = None, None, {}
+        self._desk, self._key = None, None
+        self.refusals = RateLimiter(6, self.s.clock)
         for k, v in DEFAULT_SETTINGS.items():
-            if self.s.setting(k) is None:
-                self.s.set_setting(k, v)
+            if self.s.setting(k) is None or not demo and k in DEMO_ONLY and self.s.setting(k) == v:
+                self.s.set_setting(k, "" if not demo and k in DEMO_ONLY else v)
         for k in SECRETS:   # a secret in the environment always wins over the demo default
             env = os.environ.get("TRIPWIRE_WEBHOOK_SECRET" if k == "webhook_secret" else k.split("_")[0].upper() + "_WEBHOOK_SECRET")
             if env:
@@ -161,10 +169,30 @@ class Service:
     def stamp(self):
         return self.now().strftime("%Y-%m-%dT%H:%M")
 
+    @contextmanager
+    def _tx(self):
+        """One change to incidents, saved whole. The API and the worker both change them, so the state is
+        read again inside, and what is in memory is thrown away if the change fails."""
+        with self.s.tx():
+            try:
+                yield
+            except BaseException:
+                self._desk = self._key = None
+                raise
+
     def _need(self, who, perm, target):
         try:
             self.roles.require(who, perm)
         except Forbidden as e:
+            self._deny(who, perm, target, str(e))
+            raise
+
+    @contextmanager
+    def _deny_after(self, who, perm, target):
+        """Audit a refusal after its transaction is rolled back, or the record of it would go too."""
+        try:
+            yield
+        except Denied as e:
             self._deny(who, perm, target, str(e))
             raise
 
@@ -183,7 +211,7 @@ class Service:
 
     def _deliver(self, p):
         body, url = WH.envelope(p["event"], p["data"], p["at"]), self.s.setting("webhook_url")
-        if not url:
+        if not url or not self.s.setting("webhook_secret"):
             return {"skipped": "outgoing webhooks are off"}
         sig = WH.sign(self.s.setting("webhook_secret"), self.s.clock(), body)
         self.adapters["Outgoing webhooks"].call("post", url=url, body=body.decode(), signature=sig)
@@ -196,17 +224,23 @@ class Service:
             raise KeyError(platform)
         h = {k.lower(): v for k, v in headers.items()}
         try:
-            WH.verify(h.get("x-tripwire-signature", ""), body, self.s.setting(f"{platform}_secret"), self.s.clock())
+            secret = self.s.setting(f"{platform}_secret")
+            if not secret:
+                raise WH.BadSignature(f"no secret is set for {platform}")
+            WH.verify(h.get("x-tripwire-signature", ""), body, secret, self.s.clock())
         except WH.BadSignature as e:
-            self.audit.record("system", "webhook.refused", f"webhook:{platform}", {"why": str(e)}, role="system")
-            log.warning("webhook refused", extra={"ctx": {"platform": platform, "why": str(e)}})
+            if self.refusals.take(platform)[0]:       # anyone can send these, so they can't be allowed to fill the audit log
+                self.audit.record("system", "webhook.refused", f"webhook:{platform}", {"why": str(e)}, role="system")
+                log.warning("webhook refused", extra={"ctx": {"platform": platform, "why": str(e)}})
             raise PermissionError(f"Refused: {e}.")
+        if len(body) > MAX_BODY:
+            raise ValueError("The payload is larger than 1 MB.")
         try:
             p = json.loads(body)
-        except ValueError:
-            p = {"raw": body.decode("utf-8", "replace")}
+        except (ValueError, RecursionError):
+            p = {"raw": body[:2000].decode("utf-8", "replace")}
         rid = run_id(platform, p) if isinstance(p, dict) else None
-        key = f"{platform}:{rid}" if rid else f"{platform}:body:{hashlib.sha1(body).hexdigest()[:12]}"
+        key = f"{platform}:{rid}" if isinstance(rid, (str, int)) and rid else f"{platform}:body:{hashlib.sha256(body).hexdigest()[:24]}"
         r = self.jobs.enqueue("run.ingest", {"platform": platform, "payload": p}, key=key, max_attempts=self.s.setting("max_attempts"))
         if r["duplicate"]:
             self.s.put("webhooks", key + ":again", {"platform": platform, "run": rid}, status="duplicate")
@@ -219,19 +253,35 @@ class Service:
             if not isinstance(payload, dict):
                 raise BadPayload("The payload isn't a JSON object.")
             run = normalize(payload)
-            datetime.strptime(run["at"], world.FMT)
         except BadPayload as e:
             raise Permanent(str(e))
-        except ValueError:
-            raise Permanent("The run's start time can't be read.")
         if run["platform"] != platform:
             raise Permanent(f"A {run['platform']} run arrived on the {platform} endpoint.")
-        if self.s.get("runs", run["id"]):
-            return {"stored": False, "id": run["id"]}
-        if run["automation"] not in self.autos:
-            self._discover(run, payload)
-        self.s.put("runs", run["id"], dict(annotate(run, self.autos), via=via), status=via)
+        if run["at"] > (self.now() + timedelta(days=1)).strftime(world.FMT):
+            raise Permanent("The run starts in the future. Check the sender's clock.")
+        with self._tx():
+            have = self.s.get("runs", run["id"])
+            if have and have["platform"] != platform:        # run ids are only unique inside a platform
+                run["id"] = f"{platform}:{run['id']}"
+                have = self.s.get("runs", run["id"])
+            if have:
+                return {"stored": False, "id": run["id"]}
+            if not self.s.get("automations", run["automation"]):
+                self._discover(run, payload)
+            elif run["automation"] not in self.autos:
+                self._load_autos()
+            changed = RG.reshaped(self.autos[run["automation"]], run)
+            if changed:
+                self._reshape(run, changed)
+            self.s.put("runs", run["id"], dict(annotate(run, self.autos), via=via), status=via)
         return {"stored": True, "id": run["id"]}
+
+    def _reshape(self, run, changed):
+        """Someone edited the automation: a run shows other steps. Replays need approval until it is reviewed."""
+        was = RG.shape(self.autos[run["automation"]]["steps"])
+        self.s.put("automations", run["automation"], changed, status="changed")
+        self._load_autos()
+        self._do("system", "automation.changed", f"automation:{run['automation']}", {"run": run["id"], "was": [" ".join(x) for x in was], "now": [" ".join(x) for x in RG.shape(changed["steps"])]})
 
     def poll(self, platform):
         if platform not in PLATFORMS:
@@ -243,8 +293,17 @@ class Service:
 
     def _poll(self, platform):
         listed = self.adapters["Make" if platform == "make" else "n8n"].call("list_executions", platform=platform, endpoint=POLLABLE[platform])
-        filled = [x["id"] for x in (self._ingest(platform, n, "poll") for n in listed) if x["stored"]]
-        self.s.put("polls", f"{platform}:{int(self.s.clock())}", {"platform": platform, "listed": len(listed), "backfilled": filled, "endpoint": POLLABLE[platform]}, status="done")
+        filled, unreadable = [], 0
+        for n in listed:
+            try:
+                x = self._ingest(platform, n, "poll")
+            except Permanent as e:          # one odd execution mustn't hide the ones after it
+                unreadable += 1
+                log.warning("unreadable run in the history", extra={"ctx": {"platform": platform, "why": str(e)}})
+                continue
+            if x["stored"]:
+                filled.append(x["id"])
+        self.s.put("polls", f"{platform}:{int(self.s.clock())}", {"platform": platform, "listed": len(listed), "backfilled": filled, "unreadable": unreadable, "endpoint": POLLABLE[platform]}, status="done")
         if filled:
             log.warning("webhook gap backfilled", extra={"ctx": {"platform": platform, "runs": len(filled)}})
         return {"listed": len(listed), "backfilled": len(filled)}
@@ -271,9 +330,18 @@ class Service:
 
     def review_automation(self, who, aid, change):
         self._need(who, "automation.review", f"automation:{aid}")
+        self._load_autos()
         if aid not in self.autos:
             raise KeyError(aid)
-        new = RG.edited(self.autos[aid], change, world.PEOPLE)
+        old, new = self.autos[aid], RG.edited(self.autos[aid], change, world.PEOPLE)
+        if USERS[who]["role"] != "Lead":
+            # the owner approves replays and the effects decide which need approval, so whoever runs replays can't set either alone
+            why = "Someone else has to make you the owner." if new["owner"] == who != old["owner"] else \
+                "Only the ops lead can change the owner of a reviewed automation." if old["reviewed"] and new["owner"] != old["owner"] else \
+                "Only the ops lead can say a step no longer sends or writes." if old["reviewed"] and any(RG.weaker(a["effect"], b["effect"]) for a, b in zip(old["steps"], new["steps"])) else None
+            if why:
+                self._deny(who, "automation.review", f"automation:{aid}", why)
+                raise Denied(why)
         self.s.put("automations", aid, new, status="reviewed")
         self._load_autos()
         self._do(who, "automation.reviewed", f"automation:{aid}", change)
@@ -312,7 +380,8 @@ class Service:
                int(self.s.clock() // 3600))
 
     def _rebuild(self):
-        with self.s.lock:
+        with self._tx():
+            self._load_autos()       # the worker may have discovered or changed one
             runs = self.runs()
             by, stored = {r["id"]: r for r in runs}, self.s.list("incidents", limit=100000)
             known, n = {r["sig"]: r for r in stored}, 101 + len(stored)
@@ -470,7 +539,7 @@ class Service:
         lines += [f"• {v} rejected records wait for a correction in {k}" for k, v in g["records_waiting"].items()]
         lines += [f"• {t}" for t in g["expiring"]] + ([f"• Failing logins: {', '.join(g['failing'])}"] if g["failing"] else [])
         lines += [f"• New automation to review: {x}" for x in g["to_review"]]
-        self.adapters["Slack"].call("post", channel="#ops-alerts", text="\n".join(lines))
+        self.adapters["Slack"].call("post", channel="#ops-alerts", text=slack_text("\n".join(lines)))
         self.s.put("digests", date, {**g, "text": "\n".join(lines), "at": self.stamp()}, status="sent")
         return {"lines": len(lines)}
 
@@ -505,17 +574,17 @@ class Service:
 
     def _desk_act(self, who, perm, iid, name, *a, expect=None):
         self._need(who, perm, f"incident:{iid}")
-        with self.s.lock:
-            d = self._fresh(iid, expect)
-            try:
+        try:
+            with self._tx():
+                d = self._fresh(iid, expect)
                 r = getattr(d, name)(iid, who, *a)
-            except Denied as e:
-                self._deny(who, perm, f"incident:{iid}", str(e))
-                raise
-            d.state[iid]["log"][-1]["at"] = self.stamp()
-            self._save(iid)
-            if d.state[iid]["status"] == "closed":
-                self._settle(iid)
+                d.state[iid]["log"][-1]["at"] = self.stamp()
+                self._save(iid)
+                if d.state[iid]["status"] == "closed":
+                    self._settle(iid)
+        except Denied as e:
+            self._deny(who, perm, f"incident:{iid}", str(e))
+            raise
         self._do(who, perm, f"incident:{iid}")
         return r
 
@@ -548,7 +617,7 @@ class Service:
         return self.jobs.enqueue("replay.run", {"incident": iid, "user": who}, key=f"replay:{iid}:{d.state[iid]['episode']}:{key}:{attempt}", max_attempts=self.s.setting("max_attempts"))
 
     def _replay(self, iid, who):
-        with self.s.lock:
+        with self._tx():
             d = self.desk()
             res, st = d.run(iid, who), d.state[iid]
             st["attempts"] = st.get("attempts", 0) + 1
@@ -578,12 +647,11 @@ class Service:
 
     def repair_apply(self, who, iid, edits, token):
         self._need(who, "records.repair", f"incident:{iid}")
-        with self.s.lock:
+        with self._deny_after(who, "records.repair", f"incident:{iid}"), self._tx():
             p, d = self.repair_preview(iid, edits), self.desk()
             why = "This incident is already settled." if d.state[iid]["status"] in ("resolved", "closed") else next(iter(p["problems"].values()), None) or \
                 (None if edits else "Nothing to apply.") or (None if token == p["token"] else "The corrections changed after the preview. Preview them again.")
             if why:
-                self._deny(who, "records.repair", f"incident:{iid}", why)
                 raise Denied(why)
             for c in p["changes"]:
                 d.state[iid]["repaired"][c["run"]] = {"value": c["after"], "before": c["before"], "by": who, "at": self.stamp(), "result": "queued"}
@@ -597,13 +665,12 @@ class Service:
 
     def repair_discard(self, who, iid, run, reason):
         self._need(who, "records.repair", f"incident:{iid}")
-        with self.s.lock:
+        with self._deny_after(who, "records.repair", f"incident:{iid}"), self._tx():
             row = next((r for r in self.bench(iid) if r["run"] == run), None)
             if row is None:
                 raise KeyError(run)
             why = "Say why this record can be dropped." if not (reason or "").strip() else "Already settled." if row["repaired"] or row["discarded"] else None
             if why:
-                self._deny(who, "records.repair", f"incident:{iid}", why)
                 raise Denied(why)
             d = self.desk()
             d.state[iid]["discarded"][run] = {"by": who, "reason": reason, "at": self.stamp()}
@@ -613,12 +680,11 @@ class Service:
         self._do(who, "record.discarded", f"incident:{iid}", {"run": run, "reason": reason})
 
     def _repair(self, p):
-        with self.s.lock:
+        with self._tx():
             d, iid, run = self.desk(), p["incident"], p["run"]
             inc, rec = d.incidents[iid], d.state[iid]["repaired"][run]
             res = execute(RP.one_plan(inc, d.runs[run]), inc, d.apps, self.autos)
             if res["failed"]:
-                self._save(iid)
                 raise ConnectionError(res["results"][0]["error"])
             rec["result"] = "recovered"
             self.s.put("repairs", f"{iid}:{run}", {"incident": iid, "run": run, "field": "email", **{k: rec[k] for k in ("before", "value", "by")}, "at": self.stamp()}, status="recovered")
@@ -672,7 +738,7 @@ class Service:
         if not c or c["expires"] != p["expires"] or c["level"] not in ("soon", "expired"):
             return {"skipped": "renewed in the meantime"}
         text = CN.warning(c, self.autos)
-        self.adapters["Slack"].call("post", channel="#ops-alerts", text=text)
+        self.adapters["Slack"].call("post", channel="#ops-alerts", text=slack_text(text))
         self.s.put("warnings", f"{c['app']}:{c['expires']}", {"app": c["app"], "expires": c["expires"], "text": text, "sent": self.stamp()}, status="sent")
         self._event("connection.expiring", f"{c['app']}:{c['expires']}", {k: c[k] for k in ("app", "expires", "days_left", "used_by", "runs_per_day", "value_per_day_cents")})
         return {"warned": c["app"]}

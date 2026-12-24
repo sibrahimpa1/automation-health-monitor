@@ -48,13 +48,14 @@ def plan_run(inc: dict, run: dict, notify: bool = False) -> dict:
                 item["skip"].append({"step": i, "why": "notification held: this is old news"})
         else:
             item["do"].append(i)
+    item["via"] = [[steps[i]["app"], steps[i].get("effect", "write")] for i in item["do"]]    # the run's own steps: the automation may have been edited since
     return item
 
 
 def plan(inc: dict, runs_by_id: dict, notify: bool = False, autos: dict = BY_ID) -> dict:
     a = autos[inc["automation"]]
     if inc["cause"] == "missed_schedule":
-        items = [{"run": f"backfill:{d[:10]}", "trigger": f"schedule_{d[:10]}", "at": d, "mode": "backfill", "skip": [], "do": list(range(len(a["steps"]))),
+        items = [{"run": f"backfill:{d[:10]}", "trigger": f"schedule_{d[:10]}", "at": d, "mode": "backfill", "skip": [], "do": list(range(len(a["steps"]))), "via": [[s["app"], s["effect"]] for s in a["steps"]],
                   "held_sends": [], "sends": [i for i, s in enumerate(a["steps"]) if s["effect"] == "send"], "check_first": False} for d in inc["missed"]]
     else:
         items = [plan_run(inc, runs_by_id[r], notify) for r in inc["runs"]]
@@ -116,15 +117,14 @@ def execute(p: dict, inc: dict, apps: SandboxApps, autos: dict = BY_ID) -> dict:
             continue
         try:
             found = False
-            for i in item["do"]:
-                st = a["steps"][i]
-                if st["effect"] == "read":
+            for i, (app, effect) in zip(item["do"], item.get("via") or [[a["steps"][i]["app"], a["steps"][i]["effect"]] for i in item["do"]]):
+                if effect == "read":
                     continue
                 key = idem_key(a["id"], item["trigger"], i)
                 if apps.exists(key):
                     found = found or (item["check_first"] and i == inc["step"])
                     continue
-                apps.do(st["app"], key, st["effect"])
+                apps.do(app, key, effect)
             results.append({"run": item["run"], "result": "found, already there" if found else "recovered"})
         except ConnectionError as e:
             results.append({"run": item["run"], "result": "failed", "error": str(e)})

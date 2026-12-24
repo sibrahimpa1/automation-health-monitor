@@ -79,6 +79,15 @@ Underneath the console is a small production-shaped service (`tripwire/service.p
 
 ![Admin: jobs, alerts and escalations, roles, integrations](docs/screenshots/admin.png)
 
+Security and recovery, each covered by a test in `tests/test_security.py`:
+
+- A real install starts without webhook secrets and refuses every webhook until they are set.
+- Outgoing webhooks go only to public https addresses. The address is checked when it is used, the connection goes to the address that was checked, and redirects are refused.
+- Request bodies are limited to 1 MB. Unreadable runs are parked, and one bad execution doesn't stop a poll.
+- A job holds a lease, so another worker takes over when one dies. Delivery is at least once, and every write is keyed. Changes to incidents are transactions, also between the API and the worker.
+- When someone edits an automation, its steps are matched by what they are, and its replays need approval until it is reviewed. Only the lead can move ownership or call a step harmless.
+- `/healthz` and `/readyz` are open and say only yes or no. Logs, errors, settings and the audit log need the Lead or Specialist role.
+
 | Role | Can |
 |---|---|
 | Lead | Everything: acknowledge, verify fixes, propose, approve, run and close; repair records, renew logins, review automations; manage errors, settings and keys |

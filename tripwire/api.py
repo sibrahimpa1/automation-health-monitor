@@ -6,9 +6,9 @@
 
 Point a Zapier "Webhooks by Zapier" step, a Make error handler or an n8n Error Trigger workflow at
 /webhooks/zapier, /webhooks/make or /webhooks/n8n, signing with the platform's secret:
-X-Tripwire-Signature: t=<unix time>,v1=<hex HMAC-SHA256 of "t.body">. Everything else needs
-`Authorization: Bearer trw_...`; keys carry their user's role and a rate limit. X-User is accepted
-only with TRIPWIRE_TRUST_X_USER=1, behind your own SSO proxy.
+X-Tripwire-Signature: t=<unix time>,v1=<hex HMAC-SHA256 of "t.body">. Everything else except the two
+probes needs `Authorization: Bearer trw_...`; keys carry their user's role and a rate limit. X-User is
+accepted only with TRIPWIRE_TRUST_X_USER=1, behind your own SSO proxy.
 """
 from __future__ import annotations
 
@@ -23,7 +23,48 @@ except ImportError:  # pragma: no cover
 from .desk import Denied
 from .platform.auth import Forbidden
 from .platform.store import Conflict
-from .service import Service
+from .service import MAX_BODY, Service
+
+HEADERS = {"X-Content-Type-Options": "nosniff", "Cache-Control": "no-store", "Referrer-Policy": "no-referrer", "X-Frame-Options": "DENY"}
+CSP = "default-src 'none'; frame-ancestors 'none'"
+
+
+class Edge:
+    """Outermost layer: refuses a body over the limit before anything reads it, and sets the headers."""
+
+    def __init__(self, app, limit=MAX_BODY):
+        self.app, self.limit = app, limit
+
+    async def __call__(self, scope, receive, send):
+        if scope["type"] != "http":
+            return await self.app(scope, receive, send)
+        docs = scope["path"] in ("/docs", "/redoc", "/docs/oauth2-redirect")
+
+        async def out(message):
+            if message["type"] == "http.response.start":
+                have = {k.lower() for k, _ in message["headers"]}
+                extra = {**HEADERS, **({} if docs else {"Content-Security-Policy": CSP})}
+                message = {**message, "headers": [*message["headers"], *((k.lower().encode(), v.encode()) for k, v in extra.items() if k.lower().encode() not in have)]}
+            await send(message)
+        # read here, so a body sent in chunks without a length is counted too
+        chunks, size, more = [], 0, scope["method"] not in ("GET", "HEAD", "OPTIONS")
+        while more:
+            m = await receive()
+            if m["type"] != "http.request":
+                return None
+            size += len(m.get("body", b""))
+            if size > self.limit:
+                return await JSONResponse({"detail": "The request is larger than 1 MB."}, status_code=413)(scope, receive, out)
+            chunks.append(m.get("body", b""))
+            more = m.get("more_body", False)
+        sent = [False]
+
+        async def replay():
+            if sent[0]:
+                return await receive()
+            sent[0] = True
+            return {"type": "http.request", "body": b"".join(chunks), "more_body": False}
+        return await self.app(scope, replay if chunks else receive, out)
 
 
 class TooMany(Exception):
@@ -36,7 +77,8 @@ def make_app(svc=None, trust_x_user=None):
 
     svc = svc or Service()
     trust = os.environ.get("TRIPWIRE_TRUST_X_USER") == "1" if trust_x_user is None else trust_x_user
-    app = FastAPI(title="Tripwire", version="3.0")
+    app = FastAPI(title="Tripwire", version="4.0")
+    app.add_middleware(Edge)
 
     @app.exception_handler(TooMany)
     def too_many(_, e):
@@ -76,8 +118,17 @@ def make_app(svc=None, trust_x_user=None):
     def reader(who: str = Depends(actor)):
         return read(who)
 
+    def admin(who: str = Depends(actor)):
+        guard(svc.roles.require, who, "admin.read")
+        return who
+
     def etag(v):
-        return int(v.strip('"W/')) if v else None
+        if not v:
+            return None
+        try:
+            return int(v.strip('"W/ '))
+        except ValueError:
+            raise HTTPException(400, "If-Match has to be the ETag of the incident.")
 
     def state(iid, response=None):
         d = svc.desk()
@@ -207,7 +258,7 @@ def make_app(svc=None, trust_x_user=None):
         return {"alerts": svc.s.list("alerts"), "escalations": svc.s.list("escalations"), "warnings": svc.s.list("warnings")}
 
     @app.get("/api/errors")
-    def errors(who: str = Depends(reader)):
+    def errors(who: str = Depends(admin)):
         return svc.jobs.list("dead")
 
     @app.post("/api/errors/{job_id}/{what}")
@@ -218,7 +269,7 @@ def make_app(svc=None, trust_x_user=None):
         return {"ok": True}
 
     @app.get("/api/settings")
-    def settings(who: str = Depends(reader)):
+    def settings(who: str = Depends(admin)):
         return svc.settings()
 
     @app.put("/api/settings/{key}")
@@ -241,7 +292,7 @@ def make_app(svc=None, trust_x_user=None):
         return {"ok": True}
 
     @app.get("/api/audit")
-    def audit(action: str = None, actor_: str = None, offset: int = 0, limit: int = 50, who: str = Depends(reader)):
+    def audit(action: str = None, actor_: str = None, offset: int = 0, limit: int = 50, who: str = Depends(admin)):
         return {**svc.audit_page(action, actor_, offset, limit), "verify": svc.audit.verify()}
 
     @app.get("/api/exports/{what}.csv")
@@ -249,11 +300,24 @@ def make_app(svc=None, trust_x_user=None):
         return PlainTextResponse(guard(svc.export_csv, who, what), media_type="text/csv", headers={"Content-Disposition": f'attachment; filename="tripwire-{what}.csv"'})
 
     @app.get("/api/logs")
-    def logs(who: str = Depends(reader)):
+    def logs(who: str = Depends(admin)):
         return list(RECENT)
 
+    @app.get("/healthz")
+    def live():
+        return {"ok": True}
+
+    @app.get("/readyz")
+    def ready():
+        """Up to serve: the database answers. Says nothing else, because anyone can ask."""
+        try:
+            svc.s.schema_version()
+        except Exception:  # noqa: BLE001
+            return JSONResponse({"ok": False}, status_code=503)
+        return {"ok": True}
+
     @app.get("/api/health")
-    def health():
+    def health(who: str = Depends(admin)):
         return {"ok": True, "schema_version": svc.s.schema_version(), "jobs": svc.jobs.counts(), "audit": svc.audit.verify(), "integrations": svc.integrations()}
 
     return app

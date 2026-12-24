@@ -3,7 +3,7 @@
   "use strict";
   const EMAIL = /^[a-z0-9_%+-]+(\.[a-z0-9_%+-]+)*@([a-z0-9]([a-z0-9-]*[a-z0-9])?\.)+[a-z]{2,}$/;
   const MIN_SEEN = 5;
-  const valid = v => EMAIL.test(String(v == null ? "" : v).toLowerCase()) && String(v).length <= 254;
+  const valid = v => String(v).length <= 254 && EMAIL.test(String(v == null ? "" : v).toLowerCase());
   function distance(a, b) {
     const d = [];
     for (let i = 0; i <= a.length; i++) { d.push([]); for (let j = 0; j <= b.length; j++) d[i].push(i * j === 0 ? i + j : 0); }

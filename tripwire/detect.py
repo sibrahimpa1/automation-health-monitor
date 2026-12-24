@@ -4,6 +4,7 @@ from __future__ import annotations
 import re
 from datetime import datetime, timedelta
 
+from .registry import match
 from .world import BY_ID, FMT, NOW
 
 CAUSES = {
@@ -58,7 +59,7 @@ def annotate(run: dict, autos: dict = BY_ID) -> dict:
     """Effects from the automation definition, so 'did a message already go out?' is answerable."""
     a = autos.get(run["automation"])
     if a:
-        for st, d in zip(run["steps"], a["steps"]):
+        for st, d in zip(run["steps"], match(run["steps"], a["steps"])):
             st["effect"], st["required"] = d["effect"], d["required"]
     return run
 

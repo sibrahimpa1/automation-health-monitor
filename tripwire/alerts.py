@@ -14,6 +14,11 @@ def in_quiet(hour: int, quiet=QUIET) -> bool:
     return hour >= a or hour < b if a > b else a <= hour < b
 
 
+def slack_text(s) -> str:
+    """Text for a Slack message. Names and errors come from the platforms, so <!channel> or a disguised link in them stays text."""
+    return str(s).replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
+
+
 def route(inc: dict, rules=None, quiet=QUIET, autos: dict = BY_ID) -> dict:
     r = (rules or DEFAULT_RULES)[inc["severity"]]
     hour = int(inc["first"][11:13])
@@ -25,7 +30,7 @@ def route(inc: dict, rules=None, quiet=QUIET, autos: dict = BY_ID) -> dict:
 def slack_payload(inc: dict, explanation: dict, autos: dict = BY_ID) -> dict:
     a = autos[inc["automation"]]
     n = len(inc["runs"]) or len(inc.get("missed", []))
-    return {"text": f"[{inc['severity']}] {inc['title']}", "blocks": [
+    return {"text": f"[{inc['severity']}] {slack_text(inc['title'])}", "blocks": [
         {"type": "header", "text": {"type": "plain_text", "text": f"{inc['severity']} · {CAUSES[inc['cause']][0]}"}},
-        {"type": "section", "text": {"type": "mrkdwn", "text": f"*{a['name']}* · {n} {a['object']} runs affected\n{explanation['why']}\n*Next:* {explanation['fix']}"}}]}
+        {"type": "section", "text": {"type": "mrkdwn", "text": f"*{slack_text(a['name'])}* · {n} {slack_text(a['object'])} runs affected\n{slack_text(explanation['why'])}\n*Next:* {slack_text(explanation['fix'])}"}}]}
 

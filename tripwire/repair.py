@@ -14,12 +14,12 @@ from collections import Counter
 
 from .replay import plan_run
 
-EMAIL = re.compile(r"^[a-z0-9_%+-]+(\.[a-z0-9_%+-]+)*@([a-z0-9]([a-z0-9-]*[a-z0-9])?\.)+[a-z]{2,}$")
+EMAIL = re.compile(r"^[a-z0-9_%+-]+(\.[a-z0-9_%+-]+)*@([a-z0-9]([a-z0-9-]*[a-z0-9])?\.)+[a-z]{2,}\Z")
 MIN_SEEN = 5  # a domain counts as known once this many healthy records use it
 
 
 def valid(value) -> bool:
-    return bool(EMAIL.match(str(value or "").lower())) and len(str(value)) <= 254
+    return len(str(value)) <= 254 and bool(EMAIL.match(str(value or "").lower()))
 
 
 def distance(a: str, b: str) -> int:

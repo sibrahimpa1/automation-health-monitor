@@ -88,7 +88,7 @@ class ClaudeExplainer:
     def __init__(self, model=None):
         import anthropic
 
-        self.client = anthropic.Anthropic()
+        self.client = anthropic.Anthropic(timeout=30, max_retries=2)
         self.model = model or os.environ.get("LLM_MODEL", "claude-opus-5-5")
         self.name = f"anthropic:{self.model}"
 

@@ -70,12 +70,10 @@ class LivePost(Live):
 
     def request(self, op, **kw):  # pragma: no cover - needs a network and credentials
         import json
-        import urllib.request
+
+        from .egress import post
         url, body, headers = self.build(op, kw)
-        raw = body if isinstance(body, bytes) else json.dumps(body).encode()
-        req = urllib.request.Request(url, data=raw, headers={"Content-Type": "application/json", **headers})
-        with urllib.request.urlopen(req, timeout=10) as r:
-            return {"ok": True, "status": r.status}
+        return {"ok": True, "status": post(url, body if isinstance(body, bytes) else json.dumps(body).encode(), headers)}
 
 
 class LiveSlack(LivePost):

@@ -45,17 +45,33 @@ def main(argv=None) -> int:
 
 
 def worker(every: float) -> int:
+    import logging
     import os
-    import time
+    import signal
+    import threading
 
     from .platform.logs import setup
     from .platform.store import Store
     from .service import Service
     setup()
     svc = Service(Store(os.environ.get("TRIPWIRE_DB", "var/tripwire.db")), natives=[], demo=os.environ.get("TRIPWIRE_DEMO") == "1")
-    while True:
-        svc.work()
-        time.sleep(every)
+    stop = threading.Event()
+
+    def leave(*_):          # finish the job in hand, then go
+        svc.jobs.stopping = True
+        stop.set()
+    signal.signal(signal.SIGTERM, leave)
+    signal.signal(signal.SIGINT, leave)
+    wait = every
+    while not stop.is_set():
+        try:
+            svc.work()
+            wait = every
+        except Exception as e:  # noqa: BLE001 - one bad pass mustn't end the monitoring
+            logging.getLogger("tripwire").error("worker pass failed", extra={"ctx": {"error": f"{type(e).__name__}: {e}"}})
+            wait = min(wait * 2, 600)
+        stop.wait(wait)
+    return 0
 
 
 if __name__ == "__main__":
