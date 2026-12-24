@@ -1,25 +1,25 @@
 """Builds the live demo: one self-contained HTML file with inline CSS, JS and the synthetic week."""
 from __future__ import annotations
 
+import base64
+import hashlib
 import json
+import re
 from pathlib import Path
 
-from .alerts import DEFAULT_RULES, QUIET, route, slack_payload
+from . import budgets as BG
+from . import changes as CH
+from .alerts import DEFAULT_RULES, QUIET, slack_payload
 from .desk import ROLES
 from .detect import BLOCKING_FIX, CAUSES, SILENT
 from .replay import SandboxApps, execute, plan
-from .world import AUTOMATIONS, BY_ID, CONNECTIONS, NOW, PEOPLE, START
+from .world import AUTOMATIONS, BY_ID, CHANGES, CONNECTIONS, NOW, PEOPLE, START
 
 WEB = Path(__file__).parent / "web"
 
 
 def _slim(r):
     return {**{k: r[k] for k in ("id", "automation", "at", "status", "trigger", "platform")}, "steps": r["steps"]}
-
-
-HOW = {"zapier": "A Webhooks by Zapier step at the end of each Zap (and on its error path) posts the run. Zapier has no run-history API, so webhooks are the only source.",
-       "make": "An error handler route and a final webhook module post the scenario run. GET /scenarios/{id}/logs lists executions, so missed deliveries are backfilled.",
-       "n8n": "An Error Trigger workflow and a final HTTP Request node post the execution. GET /api/v1/executions?includeData=true lists them with node runData."}
 
 
 def _sample(n, keep=2):
@@ -37,13 +37,13 @@ def _sample(n, keep=2):
 
 
 def svc_payload():
-    from .platform.logs import RECENT
     from .service import demo_run, platform_of
-    RECENT.clear()
-    svc = demo_run()
+    svc = demo_run(until="alerts")
     sn = svc.snapshot()
+    for k in ("discovered", "digests", "replays", "repairs", "incidents", "connections", "budgets", "changes", "deliveries", "warnings", "role_matrix", "audit_ok"):
+        sn.pop(k, None)
     jobs = svc.jobs.list(limit=100000)
-    sn["jobs"] = [j for j in jobs if j["kind"] != "run.ingest" or j["status"] != "done"][:40]
+    sn["jobs"] = [j for j in jobs if j["kind"] not in ("run.ingest", "change.ingest") or j["status"] != "done"][:60]
     sn["retried"] = sum(1 for j in jobs if j["attempts"] > 1 and j["status"] == "done")
     sn["refused"] = sum(1 for a in sn["audit"] if a["action"] == "webhook.refused")
     sn["malformed"] = sum(1 for j in jobs if j["kind"] == "run.ingest" and j["status"] in ("dead", "dropped"))
@@ -54,8 +54,6 @@ def svc_payload():
         if failed and p not in errs:
             errs[p] = _sample(n)
     sn["samples"] = errs
-    sn["how"] = HOW
-    sn["logs"] = [{k: v for k, v in r.items() if k != "ts"} for r in RECENT]
     return sn
 
 
@@ -68,15 +66,30 @@ def build(w: dict, score: dict, out: Path) -> Path:
             recent[r["automation"]].append(r["id"])
     for ids in recent.values():
         keep.update(ids)
-    plans, outcomes = {}, {}
+    # what each replay would do, worked out by the same code the service runs: once with only the first
+    # problem fixed (`stops`), once with everything fixed (`outcomes`)
+    plans, outcomes, stops = {}, {}, {}
     for i in w["incidents"]:
         plans[i["id"]] = {"quiet": plan(i, by, False), "notify": plan(i, by, True)}
-        apps = SandboxApps(w["incidents"], by)
-        apps.repair(i["app"])
-        outcomes[i["id"]] = {v: execute(p, i, apps)["results"] for v, p in (("quiet", plans[i["id"]]["quiet"]),)}
-        apps2 = SandboxApps(w["incidents"], by)
-        apps2.repair(i["app"])
-        outcomes[i["id"]]["notify"] = execute(plans[i["id"]]["notify"], i, apps2)["results"]
+        outcomes[i["id"]] = {}
+        for v, p in plans[i["id"]].items():
+            for all_fixed in (False, True):
+                apps = SandboxApps(w["incidents"], by)
+                apps.repair(i["app"])
+                if all_fixed:
+                    apps.locks = {}
+                res = execute(p, i, apps)["results"]
+                if all_fixed:
+                    outcomes[i["id"]][v] = {r["run"]: r["result"] for r in res}
+                else:
+                    stops.setdefault(i["id"], {r["run"]: {"app": r["app"], "error": r["error"]} for r in res if r["result"] == "failed"})
+            for x in p["items"]:
+                x.pop("via", None)
+    changes = [CH.clean({k: v for k, v in c.items() if k != "cause"}, BY_ID) for c in CHANGES]
+    suspects = {i["id"]: CH.suspects(i, w["runs"], changes, BY_ID) for i in w["incidents"]}
+    windows = {i["id"]: CH.window(i, w["runs"]) for i in w["incidents"]}
+    ev = BG.events(w["runs"], w["incidents"])
+    budgets = {a["id"]: {"saved": BG.default_target(a), "at": {f"{t:g}": BG.track(ev[a["id"]], t, NOW, a["per_day"]) for t in BG.TARGETS}} for a in AUTOMATIONS}
     from . import connections as CN
     from .repair import known_domains
     repair = {i["id"]: {"domains": known_domains(w["runs"], i["automation"]), "rows": [{"run": r, "at": by[r]["at"], "name": by[r]["steps"][0]["input"].get("name", ""), "value": by[r]["steps"][i["step"]]["input"].get("email", ""),
@@ -84,11 +97,15 @@ def build(w: dict, score: dict, out: Path) -> Path:
     conns = CN.order([CN.forecast({"app": app, "account": acc, "auth": auth, "expires": exp, "ok": True}, BY_ID, w["runs"], NOW, 7) for app, (acc, auth, exp) in CONNECTIONS.items()])
     data = {"now": NOW.strftime("%Y-%m-%dT%H:%M"), "start": START.strftime("%Y-%m-%d"), "automations": {a["id"]: a for a in AUTOMATIONS}, "people": PEOPLE, "roles": ROLES, "causes": CAUSES, "silent": SILENT, "blocking": BLOCKING_FIX,
             "incidents": w["incidents"], "explanations": w["explanations"], "health": w["health"], "plans": plans, "outcomes": outcomes, "runs": {x: _slim(by[x]) for x in sorted(keep)},
-            "recent": recent, "score": score, "rules": DEFAULT_RULES, "quiet": QUIET, "routes": {i["id"]: route(i) for i in w["incidents"]}, "slack": {i["id"]: slack_payload(i, w["explanations"][i["id"]]) for i in w["incidents"]}, "svc": svc_payload(), "repair": repair, "conns": conns, "login_causes": list(CN.LOGIN_CAUSES)}
+            "recent": recent, "score": score, "rules": DEFAULT_RULES, "quiet": QUIET, "slack": {i["id"]: slack_payload(i, w["explanations"][i["id"]]) for i in w["incidents"]}, "svc": svc_payload(), "repair": repair, "conns": conns, "login_causes": list(CN.LOGIN_CAUSES),
+            "stops": stops, "changes": changes, "suspects": suspects, "windows": windows, "budgets": budgets, "targets": [f"{t:g}" for t in BG.TARGETS]}
     html = (WEB / "index.html").read_text(encoding="utf-8")
-    for mark, name in (("/*__CSS__*/", "style.css"), ("/*__GATE__*/", "gate.js"), ("/*__REPAIR__*/", "repair.js"), ("/*__OPS__*/", "ops.js"), ("/*__APP__*/", "app.js")):
+    for mark, name in (("/*__CSS__*/", "style.css"), ("/*__GATE__*/", "gate.js"), ("/*__REPAIR__*/", "repair.js"), ("/*__REPORT__*/", "report.js"), ("/*__OPS__*/", "ops.js"), ("/*__APP__*/", "app.js")):
         html = html.replace(mark, (WEB / name).read_text(encoding="utf-8"))
     html = html.replace("/*__DATA__*/null", json.dumps(data, ensure_ascii=False, separators=(",", ":")).replace("</", "<\\/"))
+    # only these exact scripts may run, and the page can't call out anywhere
+    hashes = " ".join("'sha256-" + base64.b64encode(hashlib.sha256(s.encode()).digest()).decode() + "'" for s in re.findall(r"<script>(.*?)</script>", html, re.S))
+    html = html.replace("__CSP__", f"default-src 'none'; script-src {hashes}; style-src 'unsafe-inline'; img-src data:; base-uri 'none'; form-action 'none'")
     out.parent.mkdir(parents=True, exist_ok=True)
     out.write_text(html, encoding="utf-8")
     return out

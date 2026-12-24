@@ -143,7 +143,7 @@ class Service:
         listing = {"list_executions": lambda platform, **_: [n for n in self.history if platform_of(n) == platform]}
         self.adapters = {"Zapier": Mock("Zapier"), "Make": Mock("Make", listing), "n8n": Mock("n8n", listing),
                          "Slack": pick("Slack", ENV["Slack"], Mock("Slack"), LiveSlack), "PagerDuty": pick("PagerDuty", ENV["PagerDuty"], Mock("PagerDuty"), LivePagerDuty),
-                         "Claude": Mock("Claude (recorded explanations)"), "Outgoing webhooks": pick("Outgoing webhooks", ENV["Outgoing webhooks"], Mock("Outgoing webhooks"), LiveHook)}
+                         "Claude": Mock("Claude (sample drafts)"), "Outgoing webhooks": pick("Outgoing webhooks", ENV["Outgoing webhooks"], Mock("Outgoing webhooks"), LiveHook)}
         self._desk, self._key = None, None
         self.refusals = RateLimiter(6, self.s.clock)
         for k, v in DEFAULT_SETTINGS.items():
@@ -553,7 +553,7 @@ class Service:
         key = f"{iid}:{d.state[iid]['episode']}"
         e = self.s.get("explanations", key)
         if not e:
-            if d.state[iid]["episode"] > 1:     # a recorded draft describes the first time; say plainly that it is back
+            if d.state[iid]["episode"] > 1:     # a sample draft describes the first time; say plainly that it is back
                 from .explain import code_explanation
                 e = code_explanation(d.incidents[iid], self.autos)
                 e = {**e, "why": f"It came back after it was settled (episode {d.state[iid]['episode']}). " + e["why"], "source": "code", "rejected": []}

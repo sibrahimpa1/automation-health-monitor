@@ -10,7 +10,7 @@ from pathlib import Path
 from .detect import CAUSES
 from .world import AUTOMATIONS, BY_ID
 
-RECORDINGS = Path(__file__).resolve().parent / "recordings" / "explanations.json"
+SAMPLES = Path(__file__).resolve().parent / "samples" / "explanations.json"
 ALL_APPS = sorted({s["app"] for a in AUTOMATIONS for s in a["steps"]} | {"Zapier", "Make", "Stripe", "Xero", "QuickBooks", "Salesforce", "HubSpot"})
 FIX = {
     "auth_expired": "Reconnect the {app} account in the {platform} connection settings.",
@@ -70,11 +70,13 @@ def check(draft: dict, inc: dict, autos: dict = BY_ID) -> list:
     return problems
 
 
-class ReplayExplainer:
-    name = "replay"
+class SampleExplainer:
+    """Hand-written sample drafts, two of them wrong on purpose. They go through the same check as a model's."""
+
+    name, source = "sample", "sample, checked"
 
     def __init__(self):
-        self.rec = json.loads(RECORDINGS.read_text())
+        self.rec = json.loads(SAMPLES.read_text())
 
     def draft(self, inc, autos=BY_ID):
         return self.rec.get(f"{inc['automation']}:{inc['cause']}")
@@ -107,13 +109,14 @@ class ClaudeExplainer:
 
 
 def default_explainer():
-    """Claude when a key is set, otherwise the recorded drafts."""
-    return ClaudeExplainer() if os.environ.get("ANTHROPIC_API_KEY") else ReplayExplainer()
+    """Claude when a key is set, otherwise the sample drafts."""
+    return ClaudeExplainer() if os.environ.get("ANTHROPIC_API_KEY") else SampleExplainer()
 
 
 def explain(inc: dict, explainer=None, autos: dict = BY_ID) -> dict:
     try:
-        draft = (explainer or default_explainer()).draft(inc, autos)
+        explainer = explainer or default_explainer()
+        draft = explainer.draft(inc, autos)
     except Exception as e:  # an outage at the model must never stop the monitor
         return {**code_explanation(inc, autos), "source": "code", "rejected": [f"model unavailable: {type(e).__name__}"]}
     if not draft:
@@ -121,4 +124,4 @@ def explain(inc: dict, explainer=None, autos: dict = BY_ID) -> dict:
     problems = check(draft, inc, autos)
     if problems:
         return {**code_explanation(inc, autos), "source": "code", "rejected": problems, "draft": draft}
-    return {**{k: draft[k] for k in ("what", "why", "fix")}, "source": "model, checked", "rejected": []}
+    return {**{k: draft[k] for k in ("what", "why", "fix")}, "source": getattr(explainer, "source", "model, checked"), "rejected": []}

@@ -81,7 +81,7 @@ def track(ev: list, target: float, now: datetime, per_day=None, days: int = 7, p
     for k in range(points):
         t = min(now, start + timedelta(hours=(k + 1) * days * 24 / points))
         s = look(t)
-        line.append(None if s is None else round(1 - s["used"], 3))
+        line.append(1.0 if s is None else round(1 - s["used"], 3))
     end = end or {"total": 0, "bad": 0, "allowed": (1 - target) * per_day * days, "used": 0.0}
     return {"target": target, "total": end["total"], "bad": end["bad"], "allowed": round(end["allowed"], 2), "used": round(end["used"], 3), "firing": firing,
             "state": "burning" if firing else "spent" if end["used"] >= 1 else "ok", "alerts": [{k: v for k, v in a.items() if k != "_last"} for a in alerts], "line": line}

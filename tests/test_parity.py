@@ -74,11 +74,22 @@ def test_browser_repair_rules_match_python(tmp_path):
 @pytest.mark.skipif(not shutil.which("node"), reason="node not installed")
 def test_browser_report_matches_python(tmp_path):
     from tripwire.report import render
-    from tripwire.service import demo_run
+    from tripwire.service import USERS, demo_run
+    from tripwire.world import PEOPLE
     svc = demo_run()
     svc.confirm_cause("ines", "INC-112", "none")
     svc.close("ines", "INC-112", "the shop sent <b>these</b> by hand | [link](https://x.example)")
-    facts = [svc.report(i)["facts"] for i in svc.desk().incidents]
+    d = svc.desk()
+    facts, cases = [svc.report(i)["facts"] for i in d.incidents], []
+    names = {u: x["name"] for u, x in USERS.items()}
+    for iid, i in d.incidents.items():
+        c = d.state[iid].get("cause")
+        cases.append([i, d.state[iid], d.results.get(iid) or {}, d.plans.get(iid), PEOPLE[svc.autos[i["automation"]]["owner"]][0], svc.budget(i["automation"]),
+                      svc.s.get("changes", c["change"]) if c and c["change"] != "none" else None, names[c["by"]] if c else None])
+    (tmp_path / "f.json").write_text(json.dumps([cases, names]))
+    (tmp_path / "f.js").write_text("const r=require(process.argv[2]),fs=require('fs'),[c,n]=JSON.parse(fs.readFileSync(process.argv[3]));fs.writeFileSync(process.argv[4],JSON.stringify(c.map(a=>r.facts(...a,u=>n[u]||'Tripwire'))))")
+    subprocess.run(["node", str(tmp_path / "f.js"), str(ROOT / "tripwire" / "web" / "report.js"), str(tmp_path / "f.json"), str(tmp_path / "g.json")], check=True)
+    assert json.loads((tmp_path / "g.json").read_text()) == json.loads(json.dumps(facts))
     base = facts[0]
     for target in (.9, .95, .98, .99, .995):
         for used in (0, .004, .005, .125, .999, 1.0, 12.345):

@@ -1,6 +1,6 @@
 [project]
 name = "tripwire"
-version = "0.3.0"
+version = "0.4.0"
 description = "Automation monitoring and error handling for Zapier, Make and n8n: catches loud and silent failures, explains them, and replays them safely"
 requires-python = ">=3.9"
 license = {text = "MIT"}
@@ -14,7 +14,7 @@ live = ["fastapi<0.130", "uvicorn<0.40", "anthropic>=1,<2"]
 packages = ["tripwire", "tripwire.platform"]
 
 [tool.setuptools.package-data]
-tripwire = ["recordings/*.json", "web/*"]
+tripwire = ["samples/*.json", "web/*"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

@@ -34,7 +34,7 @@ def main(argv=None) -> int:
     for i in w["incidents"]:
         print(f"  {i['id']} {i['severity']} {'ongoing' if i['ongoing'] else 'stopped':<8}{len(i['runs']) or len(i['missed']):>4}  {i['title']}")
     print(f"\nProblems found: {s['found']} of {s['scenarios']} ({s['silent_found']} of {s['silent']} silent). Bad runs caught: {s['bad_found']} of {s['bad_runs']}. "
-          f"False alarms on healthy runs: {s['false_alarms']}. Model explanations rejected by code: {s['rejected']}. Double effects on replay: {s['double_effects']}. "
+          f"False alarms on healthy runs: {s['false_alarms']}. Explanations rejected by code: {s['rejected']}. Double effects on replay: {s['double_effects']}. "
           f"Repair suggestions right: {s['repair']['right']} of {s['repair']['cases']}. Causes named right: {s['changes']['right']} of {s['changes']['cases']}. "
           f"Records touched by a replay whose fix didn't work: {s['canary']['most_touched']} at most.")
     Path("out").mkdir(exist_ok=True)
