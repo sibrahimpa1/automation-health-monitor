@@ -100,12 +100,13 @@ def build(w: dict, score: dict, out: Path) -> Path:
             "recent": recent, "score": score, "rules": DEFAULT_RULES, "quiet": QUIET, "slack": {i["id"]: slack_payload(i, w["explanations"][i["id"]]) for i in w["incidents"]}, "svc": svc_payload(), "repair": repair, "conns": conns, "login_causes": list(CN.LOGIN_CAUSES),
             "stops": stops, "changes": changes, "suspects": suspects, "windows": windows, "budgets": budgets, "targets": [f"{t:g}" for t in BG.TARGETS]}
     html = (WEB / "index.html").read_text(encoding="utf-8")
-    for mark, name in (("/*__CSS__*/", "style.css"), ("/*__GATE__*/", "gate.js"), ("/*__REPAIR__*/", "repair.js"), ("/*__REPORT__*/", "report.js"), ("/*__OPS__*/", "ops.js"), ("/*__APP__*/", "app.js")):
+    for mark, name in (("/*__CSS__*/", "style.css"), ("/*__ICONS__*/", "icons.js"), ("/*__GATE__*/", "gate.js"), ("/*__REPAIR__*/", "repair.js"), ("/*__REPORT__*/", "report.js"), ("/*__OPS__*/", "ops.js"), ("/*__APP__*/", "app.js")):
         html = html.replace(mark, (WEB / name).read_text(encoding="utf-8"))
+    html = html.replace("__FONT__", base64.b64encode((WEB / "inter.woff2").read_bytes()).decode())
     html = html.replace("/*__DATA__*/null", json.dumps(data, ensure_ascii=False, separators=(",", ":")).replace("</", "<\\/"))
     # only these exact scripts may run, and the page can't call out anywhere
     hashes = " ".join("'sha256-" + base64.b64encode(hashlib.sha256(s.encode()).digest()).decode() + "'" for s in re.findall(r"<script>(.*?)</script>", html, re.S))
-    html = html.replace("__CSP__", f"default-src 'none'; script-src {hashes}; style-src 'unsafe-inline'; img-src data:; base-uri 'none'; form-action 'none'")
+    html = html.replace("__CSP__", f"default-src 'none'; script-src {hashes}; style-src 'unsafe-inline'; img-src data:; font-src data:; base-uri 'none'; form-action 'none'")
     out.parent.mkdir(parents=True, exist_ok=True)
     out.write_text(html, encoding="utf-8")
     return out

@@ -2,9 +2,9 @@
 
 Monitoring and safe replay for Zapier, Make and n8n. It finds the automations that broke, including the ones that never raised an error, shows what changed just before, and recovers the lost runs without sending an email twice or creating a duplicate.
 
-**[Live demo](https://sibrahimpa1.github.io/automation-health-monitor/)**, a simulated week at a made-up company. Good places to start: the [replay that stops at its first refused record](https://sibrahimpa1.github.io/automation-health-monitor/#incident/INC-108), the [failure after an email went out](https://sibrahimpa1.github.io/automation-health-monitor/#incident/INC-111) and the [error budgets](https://sibrahimpa1.github.io/automation-health-monitor/#budgets). Switch people at the top right to see who may do what.
+**[Live demo](https://sibrahimpa1.github.io/automation-health-monitor/)**, a simulated week at a made-up company. Good places to start: the [replay that stops at its first refused record](https://sibrahimpa1.github.io/automation-health-monitor/#incident/INC-108), the [failure after an email went out](https://sibrahimpa1.github.io/automation-health-monitor/#incident/INC-111) and the [error budgets](https://sibrahimpa1.github.io/automation-health-monitor/#budgets). Switch people in the sidebar to see who may do what.
 
-![The wall: one line per automation, red where it is failing now](docs/screenshots/wall.png)
+![Overview: the week's runs, one strip per automation and the incident that matters most](docs/screenshots/wall.png)
 
 ## What it does
 
