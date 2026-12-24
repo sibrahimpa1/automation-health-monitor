@@ -213,8 +213,11 @@ def test_a_failed_replay_can_be_retried_without_doing_anything_twice():
     d.propose(i["id"], "theo")
     d.approve(i["id"], "ines")
     d.apps.broken.add(i["app"])
-    assert d.run(i["id"], "theo")["failed"] == len(i["runs"])
-    assert d.state[i["id"]]["status"] == "replayed"
-    d.apps.repair(i["app"])
+    r = d.run(i["id"], "theo")
+    assert r["failed"] == 1 and r["waiting"] == len(i["runs"]) - 1      # it stops at the first record, the rest are untouched
+    assert d.state[i["id"]]["status"] == "stopped" and not d.apps.written
+    with pytest.raises(Denied, match="Fix and test what stopped it"):
+        d.run(i["id"], "theo")
+    d.verify_fix(i["id"], "theo", "it is back up")
     assert d.run(i["id"], "theo")["recovered"] == len(i["runs"])
     assert d.state[i["id"]]["status"] == "resolved"

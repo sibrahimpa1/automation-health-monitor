@@ -52,7 +52,12 @@ class Store:
             os.makedirs(os.path.dirname(os.path.abspath(path)), exist_ok=True)
         self.db = sqlite3.connect(path, check_same_thread=False, isolation_level=None, timeout=15)
         self.db.row_factory = sqlite3.Row
-        self.db.execute("PRAGMA journal_mode=WAL")     # the API and the worker read and write the same file
+        for _ in range(100):     # the API and the worker share the file; the busy timeout doesn't cover this switch
+            try:
+                self.db.execute("PRAGMA journal_mode=WAL")
+                break
+            except sqlite3.OperationalError:
+                time.sleep(.05)
         self.lock, self._depth = threading.RLock(), 0
         self.migrate()
 

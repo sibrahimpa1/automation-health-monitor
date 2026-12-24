@@ -28,8 +28,21 @@ Every failed run gets its own plan, shown as a grid of runs against steps:
 - **Old notifications are held by default.** Nobody gets a "new lead!" message about last Thursday unless you ask for it.
 - **Bad records go to the repair bench** instead of being retried forever (below).
 - **Rate-limited runs are paced** in small batches.
+- **One record first.** A replay starts with the record that costs least to get wrong, then one from every day and every different set of steps, then the rest. The first failure stops it. What it did stays done, and it goes on from there once the second problem is fixed.
 
 ![A replay plan](docs/screenshots/replay.png)
+
+## What changed
+
+Edits, app changes, logins, plan moves and outages arrive at `POST /webhooks/changes` (signed) or are typed in, and an edit nobody reported is noticed when a run shows other steps. For each incident they are ranked with the evidence for and against: when the change landed against the last good and first bad run, which step and field it touched, and whether runs got through after it, which clears it. A person confirms the cause.
+
+## Error budgets
+
+Each automation has a target, and the rest is its budget for the week. A page goes out when a quarter of it is gone in six hours and it is still failing; half gone in two days makes a ticket. `GET /api/budgets?target=0.95` replays the week at another target before anyone saves it. A P1 that stopped by itself no longer pages anyone.
+
+## The report
+
+`GET /incidents/{id}/report.md` writes the incident up from the record: impact, confirmed cause, timeline, response times and what is left to do.
 
 ## The repair bench
 
@@ -50,12 +63,13 @@ Each login is tested on a schedule. One that fails puts its incident first; one 
 ## The workflow
 
 ```
-open → acknowledged → fix verified → plan proposed → approved → replayed → resolved
+open → acknowledged → fix verified → plan proposed → approved → running → resolved
+                                                                  ↳ stopped → fix verified → running
 ```
 
 - Nothing replays until the cause is fixed and the connection test passes.
 - A plan that sends messages, touches $1,000 or more, or covers many runs needs a second person: the ops lead or that automation's owner. Whoever proposed it can't approve it.
-- If an app goes down mid-replay, retry picks up only what failed.
+- A replay that stops says which app refused which record, and goes on only after that is fixed and tested.
 - One alert per incident, routed by severity, with quiet hours. P2 and P3 alerts that land at night go out in the morning digest.
 - A P1 nobody acknowledges within the escalation window pages the on-call lead through PagerDuty.
 - An incident keeps its id and state across restarts. When a settled problem comes back, it reopens as a new episode with only the new runs, and alerts again.
@@ -115,6 +129,10 @@ Zapier / Make / n8n webhook (signed)   +   Make / n8n API poll (backfill)
 | `tripwire/incidents.py` | Grouping, severity, status per automation |
 | `tripwire/explain.py` | Model explanations, checked against the evidence |
 | `tripwire/replay.py` | Per-run plans, idempotency keys, sandbox connectors |
+| `tripwire/changes.py` | Matching changes to incidents, with evidence |
+| `tripwire/budgets.py` | Error budgets and the alerts they raise |
+| `tripwire/canary.py` | The order a replay goes in |
+| `tripwire/report.py` | The incident report |
 | `tripwire/desk.py` | Incident states, permissions and approvals |
 | `tripwire/alerts.py` | Routing, quiet hours, Slack payloads |
 | `tripwire/repair.py` | Correction rules for refused records |
@@ -157,8 +175,11 @@ python -m tripwire worker --every 30
 | `POST /api/poll/{make\|n8n}` | Backfill runs whose webhook never arrived |
 | `POST /api/worker/run` | Run due jobs, polls, login checks and the digest (what the worker does) |
 | `GET /incidents`, `GET /incidents/{id}` | Incidents with state, episode, explanation and plan; `ETag` for `If-Match` |
-| `POST /incidents/{id}/ack\|verify\|plan\|approve\|run\|close` | The workflow, checked against roles; a stale `If-Match` gets 412 |
+| `POST /incidents/{id}/ack\|verify\|plan\|approve\|run\|halt\|close` | The workflow, checked against roles; a stale `If-Match` gets 412 |
 | `GET /incidents/{id}/records`, `POST …/records/preview\|apply`, `POST …/records/{run}/drop` | The repair bench |
+| `GET /incidents/{id}/suspects`, `PUT /incidents/{id}/cause` | What changed before it, with evidence; confirm or take back the cause |
+| `POST /webhooks/changes`, `GET\|POST /api/changes` | The change log |
+| `GET /api/budgets?target=`, `PUT /api/budgets/{automation}` | Error budgets, and what another target would have done |
 | `GET /api/automations`, `PATCH /api/automations/{id}` | Health per automation; review a discovered one |
 | `GET /api/runs?q=&automation=&status=&offset=` , `GET /api/runs/{id}` | Paged run search |
 | `GET /api/connections`, `POST /api/connections/{app}/renew` | Logins, expiry forecast and blast radius |

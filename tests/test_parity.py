@@ -25,8 +25,9 @@ def test_browser_gate_matches_python(tmp_path):
     incs = {i["id"]: {k: i[k] for k in ("id", "cause", "automation")} for i in w["incidents"]}
     plans = {i["id"]: {"risky": plan(i, by)["risky"]} for i in w["incidents"]}
     cases = []
-    for iid, st, fix, prop, appr, failed, has_plan, user in itertools.product(incs, ("open", "acknowledged", "planned", "approved", "replayed", "resolved", "closed"), (False, True), (None, "theo", "ines"), (None, "ines"), (0, 2), (False, True), ROLES):
-        cases.append({"inc": iid, "user": user, "plan": has_plan, "state": {"status": st, "fix_verified": fix, "proposed_by": prop, "approved_by": appr, "failed": failed}})
+    for iid, st, fix, prop, appr, failed, has_plan, user in itertools.product(incs, ("open", "acknowledged", "planned", "approved", "running", "stopped", "replayed", "resolved", "closed"), (False, True), (None, "theo", "ines"), (None, "ines"), (0, 2), (False, True), ROLES):
+        blocked = {"app": "Xero"} if failed and st == "stopped" else None
+        cases.append({"inc": iid, "user": user, "plan": has_plan, "state": {"status": st, "fix_verified": fix, "proposed_by": prop, "approved_by": appr, "failed": failed, "blocked": blocked}})
     ctx = {"blocking": list(BLOCKING_FIX), "automations": {k: {"owner": v["owner"]} for k, v in BY_ID.items()}, "roles": ROLES, "people": PEOPLE}
     (tmp_path / "c.json").write_text(json.dumps({"cases": cases, "incidents": incs, "plans": plans, "ctx": ctx}))
     (tmp_path / "r.js").write_text(RUN)
@@ -68,3 +69,22 @@ def test_browser_repair_rules_match_python(tmp_path):
     assert sum(1 for (v, d) in cases if suggest(v, d)) > 100
     for (v, d), (ok, s) in zip(cases, js):
         assert [valid(v), suggest(v, d)] == [ok, s], v
+
+
+@pytest.mark.skipif(not shutil.which("node"), reason="node not installed")
+def test_browser_report_matches_python(tmp_path):
+    from tripwire.report import render
+    from tripwire.service import demo_run
+    svc = demo_run()
+    svc.confirm_cause("ines", "INC-112", "none")
+    svc.close("ines", "INC-112", "the shop sent <b>these</b> by hand | [link](https://x.example)")
+    facts = [svc.report(i)["facts"] for i in svc.desk().incidents]
+    base = facts[0]
+    for target in (.9, .95, .98, .99, .995):
+        for used in (0, .004, .005, .125, .999, 1.0, 12.345):
+            facts.append({**base, "budget": {"target": target, "used": used}, "impact": {**base["impact"], "runs": 1, "value_cents": int(used * 1e7) + 50, "dropped": 1, "waiting": 1, "held": 1}, "title": "a\n b\\*_[x]<y>|#"})
+    (tmp_path / "c.json").write_text(json.dumps(facts))
+    (tmp_path / "r.js").write_text("const r=require(process.argv[2]),fs=require('fs');fs.writeFileSync(process.argv[4],JSON.stringify(JSON.parse(fs.readFileSync(process.argv[3])).map(r.render)))")
+    subprocess.run(["node", str(tmp_path / "r.js"), str(ROOT / "tripwire" / "web" / "report.js"), str(tmp_path / "c.json"), str(tmp_path / "o.json")], check=True)
+    for f, js in zip(facts, json.loads((tmp_path / "o.json").read_text())):
+        assert render(f) == js

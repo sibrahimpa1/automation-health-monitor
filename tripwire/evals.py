@@ -30,6 +30,7 @@ def score(w: dict) -> dict:
     desk = Desk(w["incidents"], w["runs"])
     for i in w["incidents"]:
         desk.apps.repair(i["app"])
+    desk.apps.locks = {}
     by = {r["id"]: r for r in w["runs"]}
     from .replay import execute
     twice, sent_again, recovered = 0, 0, 0
@@ -47,7 +48,39 @@ def score(w: dict) -> dict:
     return {"scenarios": len(rows), "found": sum(r["found"] for r in rows), "silent": sum(r["silent"] for r in rows), "silent_found": sum(r["found"] for r in rows if r["silent"]),
             "runs": len(w["runs"]), "bad_runs": len(w["labels"]), "bad_found": sum(r["matched"] for r in rows), "false_alarms": len([r for r in healthy if r["id"] in flagged]), "healthy_runs": len(healthy),
             "explanations": len(w["explanations"]), "rejected": len(rej), "rejected_ids": rej, "double_effects": twice + sent_again, "recovered": recovered, "rows": rows,
-            "repair": repair_eval()}
+            "repair": repair_eval(), "changes": change_eval(w), "canary": canary_eval(w)}
+
+
+def change_eval(w: dict) -> dict:
+    """The change that really caused each fault must come first, and a fault nothing caused must blame nobody."""
+    from .changes import clean, suspects
+    cs = [clean({k: v for k, v in c.items() if k != "cause"}, world.BY_ID) for c in world.CHANGES]
+    truth, rows = {c["cause"]: c["id"] for c in world.CHANGES if c.get("cause")}, []
+    for sc in world.SCENARIOS:
+        i = next(x for x in w["incidents"] if x["automation"] == sc["automation"] and x["cause"] == sc["cause"])
+        s = suspects(i, w["runs"], cs, world.BY_ID)
+        top, want = s[0] if s and s[0]["verdict"] in ("likely", "possible") else None, truth.get(sc["id"])
+        rows.append({"incident": i["id"], "want": want, "got": top and top["change"], "ok": (top and top["change"]) == want, "others_blamed": sum(x["verdict"] == "likely" and x["change"] != want for x in s)})
+    return {"cases": len(rows), "right": sum(r["ok"] for r in rows), "wrongly_blamed": sum(r["others_blamed"] for r in rows), "decoys": len(cs) - len(truth), "rows": rows}
+
+
+def canary_eval(w: dict) -> dict:
+    """Every replay again with the fix not working: how many records it touches before it stops."""
+    from .detect import BLOCKING_FIX
+    touched, planned = [], 0
+    for i in w["incidents"]:
+        d = Desk(w["incidents"], w["runs"])
+        d.apps.locks = {}
+        d.state[i["id"]].update(fix_verified=i["cause"] in BLOCKING_FIX, approved_by="ines")
+        p = plan(i, d.runs)
+        if not p["replay"]:
+            continue
+        d.plans[i["id"]] = p
+        d.apps.broken.add(next(app for app, effect in p["items"][0]["via"] if effect != "read"))
+        r = d.run(i["id"], "theo")
+        touched.append(r["failed"] + r["recovered"])          # finding that a timed-out record is already there changes nothing
+        planned += p["replay"]
+    return {"replays": len(touched), "most_touched": max(touched), "touched": sum(touched), "planned": planned}
 
 
 # The repair bench: planted bad addresses with the one right correction, and values that must be left alone.

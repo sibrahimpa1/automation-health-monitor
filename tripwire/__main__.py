@@ -35,13 +35,14 @@ def main(argv=None) -> int:
         print(f"  {i['id']} {i['severity']} {'ongoing' if i['ongoing'] else 'stopped':<8}{len(i['runs']) or len(i['missed']):>4}  {i['title']}")
     print(f"\nProblems found: {s['found']} of {s['scenarios']} ({s['silent_found']} of {s['silent']} silent). Bad runs caught: {s['bad_found']} of {s['bad_runs']}. "
           f"False alarms on healthy runs: {s['false_alarms']}. Model explanations rejected by code: {s['rejected']}. Double effects on replay: {s['double_effects']}. "
-          f"Repair suggestions right: {s['repair']['right']} of {s['repair']['cases']}.")
+          f"Repair suggestions right: {s['repair']['right']} of {s['repair']['cases']}. Causes named right: {s['changes']['right']} of {s['changes']['cases']}. "
+          f"Records touched by a replay whose fix didn't work: {s['canary']['most_touched']} at most.")
     Path("out").mkdir(exist_ok=True)
     Path("out/score.json").write_text(json.dumps(s, indent=1))
     if a.site:
         from .site import build
         print("site:", build(w, s, Path(a.site)))
-    return 0 if s["found"] == s["scenarios"] and s["false_alarms"] == 0 and s["double_effects"] == 0 and s["repair"]["right"] == s["repair"]["cases"] else 1
+    return 0 if s["found"] == s["scenarios"] and s["false_alarms"] == 0 and s["double_effects"] == 0 and s["repair"]["right"] == s["repair"]["cases"] and s["changes"]["right"] == s["changes"]["cases"] and s["canary"]["most_touched"] == 1 else 1
 
 
 def worker(every: float) -> int:

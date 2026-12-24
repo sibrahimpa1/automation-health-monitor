@@ -242,7 +242,7 @@ def test_a_failed_change_leaves_nothing_behind(monkeypatch):
     real = s.s.put
 
     def crash(collection, *a, **k):
-        if collection == "replays":
+        if collection == "sandbox":
             raise RuntimeError("disk full")
         return real(collection, *a, **k)
     monkeypatch.setattr(s.s, "put", crash)

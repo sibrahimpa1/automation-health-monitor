@@ -20,6 +20,7 @@ try:
 except ImportError:  # pragma: no cover
     FastAPI = None
 
+from . import budgets as BG
 from .desk import Denied
 from .platform.auth import Forbidden
 from .platform.store import Conflict
@@ -141,6 +142,8 @@ def make_app(svc=None, trust_x_user=None):
     # runs in
     @app.post("/webhooks/{platform}", status_code=202)
     async def hook(platform: str, request: Request):
+        if platform == "changes":
+            return guard(svc.change_webhook, dict(request.headers), await request.body())
         return guard(svc.webhook, platform, dict(request.headers), await request.body())
 
     @app.post("/api/worker/run")
@@ -196,6 +199,42 @@ def make_app(svc=None, trust_x_user=None):
     @app.post("/incidents/{iid}/run", status_code=202)
     def run(iid: str, who: str = Depends(actor), if_match: str = Header(None)):
         return guard(svc.run_replay, who, iid, expect=etag(if_match))
+
+    @app.post("/incidents/{iid}/halt")
+    def halt(iid: str, response: Response, who: str = Depends(actor), if_match: str = Header(None)):
+        return action("halt_replay")(iid, response, who, if_match)
+
+    @app.get("/incidents/{iid}/suspects")
+    def suspects(iid: str, who: str = Depends(reader)):
+        r = guard(svc.suspects, iid)
+        return {**r, "suspects": [{**s, "change": r["changes"][s["change"]]} for s in r["suspects"]], "changes": len(r["changes"])}
+
+    @app.put("/incidents/{iid}/cause")
+    def cause(iid: str, response: Response, change: str = Body(None, embed=True), who: str = Depends(actor), if_match: str = Header(None)):
+        guard(svc.confirm_cause, who, iid, change, expect=etag(if_match))
+        return state(iid, response)
+
+    @app.get("/incidents/{iid}/report.md")
+    def report(iid: str, who: str = Depends(reader)):
+        return PlainTextResponse(guard(svc.report, iid)["markdown"], media_type="text/markdown", headers={"Content-Disposition": 'attachment; filename="incident-report.md"'})
+
+    # changes and budgets
+    @app.get("/api/changes")
+    def changes(who: str = Depends(reader)):
+        return svc.changes()
+
+    @app.post("/api/changes", status_code=201)
+    def record(change: dict = Body(...), who: str = Depends(actor)):
+        return guard(svc.record_change, who, change)
+
+    @app.get("/api/budgets")
+    def budgets(target: float = None, who: str = Depends(reader)):
+        return guard(lambda: svc.budgets(BG.check_target(target) if target is not None else None))
+
+    @app.put("/api/budgets/{aid}")
+    def set_target(aid: str, target: float = Body(..., embed=True), who: str = Depends(actor)):
+        guard(svc.set_target, who, aid, target)
+        return next(b for b in svc.budgets() if b["automation"] == aid)
 
     @app.post("/incidents/{iid}/close")
     def close(iid: str, response: Response, reason: str = Body(..., embed=True), who: str = Depends(actor), if_match: str = Header(None)):

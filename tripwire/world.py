@@ -61,7 +61,8 @@ SCENARIOS = [
     dict(id="T-04", automation="A-03", cause="silent_blank", start="2026-11-18T16:30", end=None, step=1, n=56, field="email", note="The Typeform question was renamed, so the mapped email is empty."),
     dict(id="T-05", automation="A-12", cause="missed_schedule", start="2026-11-21T00:00", end=None),
     dict(id="T-06", automation="A-04", cause="upstream_error", start="2026-11-21T13:12", end="2026-11-21T13:58", step=1, n=17, http=503, message="Service Unavailable"),
-    dict(id="T-07", automation="A-06", cause="not_found", start="2026-11-19T08:10", end="2026-11-20T17:00", step=1, n=11, http=404, message="File not found: Bills/2026-11. The parent folder does not exist.", field="folderId"),
+    dict(id="T-07", automation="A-06", cause="not_found", start="2026-11-19T08:10", end="2026-11-20T17:00", step=1, n=11, http=404, message="File not found: Bills/2026-11. The parent folder does not exist.", field="folderId",
+         then=dict(app="Xero", step=2, before="2026-11-20", message="Xero: the accounting period is locked up to 19 Nov 2026.")),   # what the first fix doesn't cover
     dict(id="T-08", automation="A-08", cause="permission", start="2026-11-22T09:30", end=None, step=1, n=10, http=403, message="You do not have permission to create issues in this project (OPS).", connection="Jira"),
     dict(id="T-09", automation="A-09", cause="partial_send", start="2026-11-20T15:00", end="2026-11-22T10:00", step=2, n=13, http=502, message="Bad gateway from HubSpot while updating company."),
     dict(id="T-10", automation="A-07", cause="bad_data", start="2026-11-17T00:00", end=None, step=1, n=6, http=400, message="Invalid resource: {email} looks fake or invalid, please enter a real email address.", field="email"),
@@ -69,6 +70,30 @@ SCENARIOS = [
     dict(id="T-12", automation="A-13", cause="timeout", start="2026-11-21T10:00", end="2026-11-21T16:00", step=1, n=5, http=None, message="Request timed out after 30000 ms", landed=2),
     dict(id="T-13", automation="A-14", cause="silent_filter", start="2026-11-20T08:00", end=None, step=1, n=48, note="The rating value changed from good/bad to a number, so the filter stops every run."),
     dict(id="T-14", automation="A-11", cause="duplicate", start="2026-11-19T00:00", end="2026-11-23T00:00", step=1, n=7, http=409, message="DUPLICATES_DETECTED: Use one of these records?"),
+]
+
+# What people and apps changed that week. `cause` names the fault a change really caused; the rest are ordinary
+# edits that happened at the same time, which the matching must not blame.
+CHANGES = [
+    dict(id="C-01", at="2026-11-17T09:30:00Z", kind="edit", who="Sam Whitfield", automation="A-05", app="Calendly", step=0, what="Added the event type Discovery call", before="2 event types", after="3 event types"),
+    dict(id="C-02", at="2026-11-17T14:10:00Z", kind="edit", who="Ines Moreau", automation="A-07", app="Mailchimp", step=1, what="Switched the Mailchimp audience tag", before="customers", after="customers-2026"),
+    dict(id="C-03", at="2026-11-18T09:58:00Z", kind="bulk", who="Sam Whitfield", app="HubSpot", what="Started an import of 12,400 contacts", before=None, after=None, cause="T-03"),
+    dict(id="C-04", at="2026-11-18T16:26:00Z", kind="app", who="Ines Moreau", app="Typeform", field="email", what="Renamed a question in the intake form", before="Email", after="Work email", cause="T-04"),
+    dict(id="C-05", at="2026-11-18T17:20:00Z", kind="edit", who="Theo Marsh", automation="A-04", app="WooCommerce", step=2, what="Reworded the tracking note", before="Shipped", after="Your order is on its way"),
+    dict(id="C-06", at="2026-11-18T18:05:00Z", kind="app", who="Sam Whitfield", app="Salesforce", what="Turned on Salesforce's own Google Forms sync", before="off", after="on", cause="T-14"),
+    dict(id="C-07", at="2026-11-19T07:55:00Z", kind="app", who="Priya Raman", app="Google Drive", field="folderId", what="Moved the folder Bills/2026-11 to Archive", before="Bills/2026-11", after="Archive/Bills/2026-11", cause="T-07"),
+    dict(id="C-08", at="2026-11-19T10:15:00Z", kind="edit", who="Theo Marsh", automation="A-01", app="Slack", step=3, what="Changed the message in #new-leads", before="New lead", after="New lead: {{name}}"),
+    dict(id="C-09", at="2026-11-19T13:58:00Z", kind="login", who="HubSpot", app="HubSpot", what="Password reset for ops@brightwell.example ended its sessions", before="connected", after="signed out", cause="T-01"),
+    dict(id="C-10", at="2026-11-20T07:40:00Z", kind="app", who="Zendesk", app="Zendesk", what="Satisfaction ratings moved to a five-point scale", before="good, bad", after="1 to 5", cause="T-13"),
+    dict(id="C-11", at="2026-11-20T09:05:00Z", kind="edit", who="Theo Marsh", automation="A-02", app="Stripe", step=0, what="Raised the polling limit", before="50 payments", after="100 payments"),
+    dict(id="C-12", at="2026-11-20T10:52:00Z", kind="edit", who="Theo Marsh", automation="A-02", app="QuickBooks", step=2, field="CustomerRef", what="Rebuilt the invoice step and left out the customer", before="CustomerRef = {{2.Id}}", after=None, cause="T-02"),
+    dict(id="C-13", at="2026-11-20T14:47:00Z", kind="outage", who="HubSpot status page", app="HubSpot", what="Errors when updating companies", before=None, after=None, cause="T-09"),
+    dict(id="C-14", at="2026-11-20T16:30:00Z", kind="edit", who="Priya Raman", automation="A-12", app="Google Sheets", step=0, what="Turned the schedule off to edit the sheet and left it off", before="daily at 06:00", after="off", cause="T-05"),
+    dict(id="C-15", at="2026-11-21T09:52:00Z", kind="outage", who="Asana status page", app="Asana", what="Slow responses from the API", before=None, after=None, cause="T-12"),
+    dict(id="C-16", at="2026-11-21T13:20:00Z", kind="outage", who="ShipStation status page", app="ShipStation", what="API unavailable", before=None, after=None, cause="T-06"),
+    dict(id="C-17", at="2026-11-21T22:10:00Z", kind="plan", who="Theo Marsh", automation="A-10", app="Webflow", step=1, what="Moved the scenario to the Marketing team, which has 1,000 operations a month", before="Operations team", after="Marketing team", cause="T-11"),
+    dict(id="C-18", at="2026-11-22T09:12:00Z", kind="login", who="Jira admin", app="Jira", what="New permission scheme on the project OPS", before="any member can create issues", after="agents only", cause="T-08"),
+    dict(id="C-19", at="2026-11-23T11:30:00Z", kind="edit", who="Ines Moreau", automation="A-13", app="Slack", step=2, what="Moved the notice to another channel", before="#general", after="#onboarding"),
 ]
 
 # How the rejected addresses are broken. All but the last can be corrected by rule (see repair.py).

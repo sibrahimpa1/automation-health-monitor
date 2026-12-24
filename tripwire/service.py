@@ -27,9 +27,12 @@ import os
 from contextlib import contextmanager
 from datetime import datetime, timedelta, timezone
 
+from . import budgets as BG
+from . import changes as CH
 from . import connections as CN
 from . import registry as RG
 from . import repair as RP
+from . import report as RT
 from . import world
 from .alerts import DEFAULT_RULES, in_quiet, slack_payload, slack_text
 from .desk import Denied, Desk, blank, gate
@@ -56,22 +59,23 @@ USERS = {"ines": {"name": "Ines Moreau", "role": "Lead"}, "theo": {"name": "Theo
 PERMISSIONS = {
     "incident.ack": ["Lead", "Specialist", "Owner"], "fix.verify": ["Lead", "Specialist"], "replay.propose": ["Lead", "Specialist"],
     "replay.approve": ["Lead", "Owner"], "replay.run": ["Lead", "Specialist"], "incident.close": ["Lead", "Specialist"],
+    "cause.confirm": ["Lead", "Specialist", "Owner"], "change.record": ["Lead", "Specialist", "Owner"], "budget.edit": ["Lead", "Owner"],
     "records.repair": ["Lead", "Specialist"], "connection.renew": ["Lead", "Specialist"], "automation.review": ["Lead", "Specialist"],
     "monitor.run": ["Lead", "Specialist"], "errors.manage": ["Lead"], "settings.edit": ["Lead"], "keys.manage": ["Lead"],
     "export": ["Lead", "Specialist", "Owner"], "admin.read": ["Lead", "Specialist"], "read": ["Lead", "Specialist", "Owner", "Viewer"],
 }
-DEFAULT_SETTINGS = {"quiet_start": 20, "quiet_end": 7, "escalate_minutes": 30, "poll_minutes": 60, "check_minutes": 60, "warn_days": 7, "window_days": 30, "max_attempts": 4,
+DEFAULT_SETTINGS = {"quiet_start": 20, "quiet_end": 7, "escalate_minutes": 30, "poll_minutes": 60, "check_minutes": 60, "warn_days": 7, "window_days": 30, "max_attempts": 4, "canary_wait_seconds": 0,
                     "rate_limit_per_minute": 120, "webhook_url": "https://hooks.brightwell.example/tripwire", "rules": DEFAULT_RULES,
-                    "zapier_secret": "demo-zapier-secret", "make_secret": "demo-make-secret", "n8n_secret": "demo-n8n-secret", "webhook_secret": "demo-outgoing-secret"}
+                    "zapier_secret": "demo-zapier-secret", "make_secret": "demo-make-secret", "n8n_secret": "demo-n8n-secret", "changes_secret": "demo-changes-secret", "webhook_secret": "demo-outgoing-secret"}
 RANGES = {"quiet_start": (0, 23), "quiet_end": (0, 23), "escalate_minutes": (5, 240), "poll_minutes": (5, 1440), "check_minutes": (5, 1440), "warn_days": (1, 60),
-          "window_days": (7, 90), "max_attempts": (1, 10), "rate_limit_per_minute": (10, 6000)}
-SECRETS = ("zapier_secret", "make_secret", "n8n_secret", "webhook_secret")
+          "window_days": (7, 90), "max_attempts": (1, 10), "canary_wait_seconds": (0, 3600), "rate_limit_per_minute": (10, 6000)}
+SECRETS = ("zapier_secret", "make_secret", "n8n_secret", "changes_secret", "webhook_secret")
 DEMO_ONLY = SECRETS + ("webhook_url",)      # sample values that a real install must never start with
 MAX_BODY = 1_000_000
 PLATFORMS = ("zapier", "make", "n8n")
 POLLABLE = {"make": "GET /api/v2/scenarios/{id}/logs", "n8n": "GET /api/v1/executions?includeData=true"}
 EVENTS = {"incident.opened": "A new problem was found", "incident.reopened": "A settled problem came back", "incident.resolved": "Every affected run is recovered or settled",
-          "connection.failing": "A login no longer works", "connection.expiring": "A login lapses within the warning window", "records.repaired": "Corrected records were replayed"}
+          "replay.stopped": "A replay stopped at its first failure", "connection.failing": "A login no longer works", "connection.expiring": "A login lapses within the warning window", "records.repaired": "Corrected records were replayed"}
 ENV = {"Zapier": ["ZAPIER_WEBHOOK_SECRET"], "Make": ["MAKE_API_TOKEN", "MAKE_WEBHOOK_SECRET"], "n8n": ["N8N_API_URL", "N8N_API_KEY", "N8N_WEBHOOK_SECRET"],
        "Slack": ["SLACK_WEBHOOK_URL"], "PagerDuty": ["PAGERDUTY_ROUTING_KEY"], "Claude": ["ANTHROPIC_API_KEY"], "Outgoing webhooks": ["TRIPWIRE_WEBHOOK_SECRET"]}
 
@@ -157,7 +161,8 @@ class Service:
         self._load_autos()
         for kind, fn in {"run.ingest": lambda p, j: self._ingest(p["platform"], p["payload"], "webhook"), "platform.poll": lambda p, j: self._poll(p["platform"]),
                          "alert.send": lambda p, j: self._alert(p), "alert.escalate": lambda p, j: self._escalate(p), "digest.send": lambda p, j: self._digest(p["date"]),
-                         "replay.run": lambda p, j: self._replay(p["incident"], p["user"]), "repair.run": lambda p, j: self._repair(p),
+                         "replay.run": lambda p, j: self._replay(p["incident"], p["user"]), "replay.stage": lambda p, j: self._replay(p["incident"], p["user"]),
+                         "change.ingest": lambda p, j: self._store_change(p), "repair.run": lambda p, j: self._repair(p),
                          "connections.check": lambda p, j: self._check_connections(), "connection.warn": lambda p, j: self._warn(p),
                          "webhook.deliver": lambda p, j: self._deliver(p)}.items():
             self.jobs.handler(kind)(fn)
@@ -219,9 +224,8 @@ class Service:
         return {"delivered": p["event"]}
 
     # ---------------------------------------------------------------- runs in
-    def webhook(self, platform, headers, body: bytes):
-        if platform not in PLATFORMS:
-            raise KeyError(platform)
+    def _read(self, platform, headers, body: bytes):
+        """The signed body as JSON. Raises PermissionError when the signature, its age or the secret is wrong."""
         h = {k.lower(): v for k, v in headers.items()}
         try:
             secret = self.s.setting(f"{platform}_secret")
@@ -239,6 +243,12 @@ class Service:
             p = json.loads(body)
         except (ValueError, RecursionError):
             p = {"raw": body[:2000].decode("utf-8", "replace")}
+        return p
+
+    def webhook(self, platform, headers, body: bytes):
+        if platform not in PLATFORMS:
+            raise KeyError(platform)
+        p = self._read(platform, headers, body)
         rid = run_id(platform, p) if isinstance(p, dict) else None
         key = f"{platform}:{rid}" if isinstance(rid, (str, int)) and rid else f"{platform}:body:{hashlib.sha256(body).hexdigest()[:24]}"
         r = self.jobs.enqueue("run.ingest", {"platform": platform, "payload": p}, key=key, max_attempts=self.s.setting("max_attempts"))
@@ -281,7 +291,91 @@ class Service:
         was = RG.shape(self.autos[run["automation"]]["steps"])
         self.s.put("automations", run["automation"], changed, status="changed")
         self._load_autos()
+        before = max((r["at"] for r in self.s.list("runs", limit=1000000) if r["automation"] == run["automation"] and r["at"] < run["at"]), default=run["at"])
+        new = [s for s in RG.shape(changed["steps"]) if s not in was]
+        self._store_change({"id": f"seen:{run['id']}", "at": before, "kind": "edit", "who": "not recorded", "automation": run["automation"], "app": None, "step": None, "field": None,
+                            "what": "The steps changed" + (f": added {', '.join(' '.join(s) for s in new)}" if new else ""), "before": " → ".join(s[0] for s in was)[:300],
+                            "after": " → ".join(s["app"] for s in changed["steps"])[:300], "source": "seen in runs"})
         self._do("system", "automation.changed", f"automation:{run['automation']}", {"run": run["id"], "was": [" ".join(x) for x in was], "now": [" ".join(x) for x in RG.shape(changed["steps"])]})
+
+    # ---------------------------------------------------------------- the change log
+    def change_webhook(self, headers, body: bytes):
+        """A signed change from the platforms' audit trails, a status page or a deploy script."""
+        p = self._read("changes", headers, body)
+        ref = p.get("id") if isinstance(p, dict) else None
+        key = f"change:{ref}" if isinstance(ref, str) and ref else f"change:body:{hashlib.sha256(body).hexdigest()[:24]}"
+        return self.jobs.enqueue("change.ingest", p if isinstance(p, dict) else {"raw": p}, key=key, max_attempts=self.s.setting("max_attempts"))
+
+    def _store_change(self, p):
+        self._load_autos()
+        try:
+            c = CH.clean(p, self.autos)
+        except ValueError as e:
+            raise Permanent(str(e))
+        c["id"] = c["id"] or "chg_" + hashlib.sha256(json.dumps(c, sort_keys=True).encode()).hexdigest()[:12]
+        if self.s.get("changes", c["id"]):
+            return {"stored": False, "id": c["id"]}
+        self.s.put("changes", c["id"], {**c, "source": c["source"] or "webhook"}, status=c["kind"])
+        return {"stored": True, "id": c["id"]}
+
+    def record_change(self, who, change):
+        self._need(who, "change.record", "changes")
+        c = CH.clean({**change, "who": change.get("who") or USERS[who]["name"], "source": "typed in", "id": None}, self.autos)
+        c["id"] = "chg_" + hashlib.sha256(json.dumps([c, self.s.clock()], sort_keys=True).encode()).hexdigest()[:12]
+        self.s.put("changes", c["id"], c, status=c["kind"])
+        self._do(who, "change.recorded", f"change:{c['id']}", {"what": c["what"]})
+        return c
+
+    def changes(self):
+        """Every change in the window, newest first, with the incidents it probably caused."""
+        since = (self.now() - timedelta(days=self.s.setting("window_days"))).strftime(world.FMT)
+        cs = [{k: v for k, v in c.items() if not k.startswith("_")} for c in self.s.list("changes", limit=100000)]
+        return sorted((c for c in cs if c["at"] >= since), key=lambda c: (c["at"], c["id"]), reverse=True)
+
+    def suspects(self, iid):
+        d = self._fresh(iid, None)
+        cs = self.changes()
+        return {"incident": iid, "window": CH.window(d.incidents[iid], list(d.runs.values())), "confirmed": d.state[iid].get("cause"),
+                "suspects": CH.suspects(d.incidents[iid], list(d.runs.values()), cs, self.autos), "changes": {c["id"]: c for c in cs}}
+
+    def confirm_cause(self, who, iid, change, expect=None):
+        """Name the change that caused an incident, say that none of them did ("none"), or take it back (None)."""
+        self._need(who, "cause.confirm", f"incident:{iid}")
+        with self._tx():
+            d = self._fresh(iid, expect)
+            if change not in (None, "none") and not self.s.get("changes", change):
+                raise ValueError("No such change.")
+            st = d.state[iid]
+            st["cause"] = {"change": change, "by": who, "at": self.stamp()} if change else None
+            what = {None: "took back the confirmed cause", "none": "said none of the changes caused it"}.get(change) or f"confirmed the cause: {self.s.get('changes', change)['what']}"
+            st["log"].append({"who": who, "what": what, "at": self.stamp()})
+            self._save(iid)
+        self._do(who, "cause.confirm", f"incident:{iid}", {"change": change})
+
+    # ---------------------------------------------------------------- error budgets
+    def budgets(self, target=None):
+        """Every automation's budget. With `target`, what the week would have looked like at that target."""
+        d = self.desk()
+        return [{"automation": aid, "name": a["name"], "saved": BG.default_target(a), **BG.track(d.events.get(aid, []), target or BG.default_target(a), self.now(), a.get("per_day"))} for aid, a in self.autos.items()]
+
+    def budget(self, aid):
+        d, a = self.desk(), self.autos[aid]
+        return BG.track(d.events.get(aid, []), BG.default_target(a), self.now(), a.get("per_day"))
+
+    def set_target(self, who, aid, target):
+        self._need(who, "budget.edit", f"automation:{aid}")
+        target = BG.check_target(target)
+        with self._deny_after(who, "budget.edit", f"automation:{aid}"), self._tx():
+            self._load_autos()
+            if aid not in self.autos:
+                raise KeyError(aid)
+            a = self.autos[aid]
+            if USERS[who]["role"] != "Lead" and a["owner"] != who:
+                raise Denied(f"Only the ops lead or {world.PEOPLE[a['owner']][0]} can change this target.")
+            was = BG.default_target(a)
+            self.s.put("automations", aid, {**a, "target": target}, status="reviewed" if a["reviewed"] else "discovered")
+            self._load_autos()
+        self._do(who, "budget.changed", f"automation:{aid}", {"was": was, "now": target})
 
     def poll(self, platform):
         if platform not in PLATFORMS:
@@ -386,6 +480,7 @@ class Service:
             by, stored = {r["id"]: r for r in runs}, self.s.list("incidents", limit=100000)
             known, n = {r["sig"]: r for r in stored}, 101 + len(stored)
             built, fresh, back = build(runs, self.now(), self.autos), [], []
+            spent = BG.events(runs, built)        # before settled runs are left out: recovering one doesn't undo the wait
             for inc in built:
                 rec = known.get(signature(inc))
                 if rec:
@@ -394,6 +489,7 @@ class Service:
                     inc["id"], n = f"INC-{n}", n + 1
                     fresh.append(inc["id"])
             d = Desk(built, runs, self.autos)
+            d.events = spent
             for inc in built:
                 rec, iid = known.get(signature(inc)), inc["id"]
                 if not rec:
@@ -433,7 +529,7 @@ class Service:
 
     def _reopen(self, d, inc, new):
         st, iid = d.state[inc["id"]], inc["id"]
-        st.update(status="open", fix_verified=False, proposed_by=None, approved_by=None, failed=0, episode=st["episode"] + 1, handled=sorted(set(st["handled"]) | set(st.get("settled", []))), settled=[])
+        st.update(status="open", fix_verified=False, proposed_by=None, approved_by=None, failed=0, blocked=None, cause=None, episode=st["episode"] + 1, handled=sorted(set(st["handled"]) | set(st.get("settled", []))), settled=[])
         st["log"].append({"who": "system", "what": f"came back: {len(new)} new since it was {'closed' if st['log'] and st['log'][-1]['what'].startswith('closed') else 'resolved'}", "at": self.stamp()})
         d.plans.pop(iid, None)
         d.results.pop(iid, None)
@@ -498,6 +594,11 @@ class Service:
         inc, again, rule = d.incidents[p["incident"]], p["episode"] > 1, None
         rule = self.s.setting("rules")[inc["severity"]]
         payload = slack_payload(inc, self.explanation(p["incident"]), self.autos)
+        extra, top = [f"{self.budget(inc['automation'])['used']:.0%} of the week's error budget used"], next(iter(self.suspects(p["incident"])["suspects"]), None)
+        if top and top["verdict"] == "likely":
+            c = self.s.get("changes", top["change"])
+            extra.append(f"Probably: {c['what']} ({c['who']}, {c['at'][:16].replace('T', ' ')})")
+        payload["blocks"].append({"type": "context", "elements": [{"type": "mrkdwn", "text": slack_text(". ".join(extra))}]})
         text = ("Back again: " if again else "") + payload["text"]
         if p["channel"] != "digest":       # digest items go out together, in _digest
             self.adapters["Slack"].call("post", channel=p["channel"], text=text, blocks=payload["blocks"])
@@ -513,6 +614,11 @@ class Service:
         if st["status"] != "open" or st["episode"] != p["episode"]:
             who = next((x["who"] for x in reversed(st["log"]) if x["what"] == "acknowledged"), None)
             self.s.put("escalations", key, {"incident": p["incident"], "outcome": f"not needed: acknowledged by {USERS[who]['name'] if who else 'someone'}"}, status="not needed")
+            return {"paged": False}
+        inc = d.incidents[p["incident"]]
+        b = self.budget(inc["automation"])
+        if not inc["ongoing"] and not b["firing"]:      # it stopped by itself: the runs still need recovering, but nobody has to wake up for it
+            self.s.put("escalations", key, {"incident": p["incident"], "outcome": f"not paged: nothing has failed since {inc['last'][:16].replace('T', ' ')}"}, status="not needed")
             return {"paged": False}
         self.adapters["PagerDuty"].call("trigger", dedup_key=key, summary=d.incidents[p["incident"]]["title"])
         self.s.put("escalations", key, {"incident": p["incident"], "outcome": f"nobody acknowledged it in {self.s.setting('escalate_minutes')} minutes: paged Ines Moreau (ops lead)", "at": self.stamp()}, status="paged")
@@ -604,26 +710,45 @@ class Service:
         return self._desk_act(who, "incident.close", iid, "close", reason, expect=expect)
 
     def run_replay(self, who, iid, expect=None):
+        """Start a replay, or go on with one that stopped. A second click while it runs changes nothing."""
         self._need(who, "replay.run", f"incident:{iid}")
-        d = self._fresh(iid, expect)
-        why = gate(d.state[iid], d.incidents[iid], d.plans.get(iid), who, self.autos)["run"]
-        if why:
-            self._deny(who, "replay.run", f"incident:{iid}", why)
-            raise Denied(why)
-        # the attempt number is in the key: a double click runs once, a retry after failures runs again
-        attempt = d.state[iid].get("attempts", 0) + 1
-        key = hashlib.sha1(json.dumps(d.plans[iid], sort_keys=True).encode()).hexdigest()[:10]
-        self._do(who, "replay.queued", f"incident:{iid}", {"plan": key, "attempt": attempt})
-        return self.jobs.enqueue("replay.run", {"incident": iid, "user": who}, key=f"replay:{iid}:{d.state[iid]['episode']}:{key}:{attempt}", max_attempts=self.s.setting("max_attempts"))
-
-    def _replay(self, iid, who):
-        with self._tx():
-            d = self.desk()
-            res, st = d.run(iid, who), d.state[iid]
-            st["attempts"] = st.get("attempts", 0) + 1
+        with self._deny_after(who, "replay.run", f"incident:{iid}"), self._tx():
+            d = self._fresh(iid, expect)
+            st = d.state[iid]
+            job = {"incident": iid, "user": who}
+            if st["status"] == "running":
+                return {"status": "running", "duplicate": True}
+            d.start(iid, who)
             st["log"][-1]["at"] = self.stamp()
             self._save(iid)
-            out = {k: res[k] for k in ("recovered", "already", "failed", "dead")}
+            self._do(who, "replay.queued", f"incident:{iid}", {"attempt": st["attempts"]})
+            return self.jobs.enqueue("replay.run", job, key=f"replay:{iid}:{st['episode']}:{st['attempts']}", max_attempts=self.s.setting("max_attempts"))
+
+    def halt_replay(self, who, iid, expect=None):
+        """Stop a replay between two batches. What it did stays done."""
+        return self._desk_act(who, "replay.run", iid, "halt", expect=expect)
+
+    def _replay(self, iid, who):
+        """One batch of one stage, saved with everything it did, and a job for the next. If the worker dies
+        in the middle, the batch never happened as far as the state knows, and its writes are keyed."""
+        with self._tx():
+            d = self.desk()
+            st, p = d.state[iid], d.plans.get(iid)
+            if st["status"] != "running":
+                return {"skipped": f"the replay is {st['status']}"}
+            seen, was = len(st["log"]), d.results[iid]["stage"]
+            res = d.advance(iid, who, limit=p["batch"])
+            for e in st["log"][seen:]:
+                e["at"] = self.stamp()
+            self._save(iid)
+            out = {k: res[k] for k in ("recovered", "already", "failed", "dead", "waiting")}
+            if st["status"] == "running":
+                wait = p["delay_s"] if res["stage"] == was else self.s.setting("canary_wait_seconds")
+                self.jobs.enqueue("replay.stage", {"incident": iid, "user": who}, key=f"stage:{iid}:{st['episode']}:{st['attempts']}:{len(res['results'])}:{res['stage']}",
+                                  max_attempts=self.s.setting("max_attempts"), delay=wait)
+                return out
+            if st["status"] == "stopped":
+                self._event("replay.stopped", f"{iid}:{st['episode']}:{st['attempts']}", {"incident": iid, **out, **{k: st["blocked"][k] for k in ("app", "run", "stage")}})
             self.s.put("replays", iid if st["episode"] == 1 else f"{iid}:{st['episode']}", {"incident": iid, "by": who, "at": self.stamp(), **out}, status=st["status"])
             if st["status"] == "resolved":
                 self._settle(iid)
@@ -700,6 +825,18 @@ class Service:
             d.plans.pop(iid, None)
             self._event("records.repaired", f"{iid}:{st['episode']}", {"incident": iid, "repaired": len(st["repaired"]), "dropped": len(st["discarded"])})
             self._settle(iid)
+
+    # ---------------------------------------------------------------- the report
+    def report(self, iid):
+        """{facts, markdown} for one incident, from the record alone."""
+        d = self._fresh(iid, None)
+        inc, st, res = d.incidents[iid], d.state[iid], d.results.get(iid) or {}
+        a, b = self.autos[inc["automation"]], self.budget(inc["automation"])
+        name = lambda u: USERS[u]["name"] if u in USERS else "Tripwire"  # noqa: E731
+        c = st.get("cause")
+        change = self.s.get("changes", c["change"]) if c and c["change"] != "none" else None
+        f = RT.facts(inc, st, res, d.plans.get(iid), a, world.PEOPLE[a["owner"]][0], b, change, name(c["by"]) if c else None, name)
+        return {"facts": f, "markdown": RT.render(f)}
 
     # ---------------------------------------------------------------- connections
     def connections(self):
@@ -859,13 +996,13 @@ class Service:
                 "alerts": [clean(a) for a in self.s.list("alerts")], "escalations": [clean(e) for e in self.s.list("escalations")],
                 "replays": [clean(r) for r in self.s.list("replays")], "repairs": [clean(r) for r in self.s.list("repairs")], "digests": [clean(r) for r in self.s.list("digests")],
                 "warnings": [clean(r) for r in self.s.list("warnings")], "deliveries": [clean(r) for r in self.s.list("deliveries")], "connections": self.connections(),
-                "discovered": [a for a in self.autos.values() if a.get("first_seen")], "events": EVENTS, "schema_version": self.s.schema_version(),
+                "changes": self.changes(), "budgets": self.budgets(), "discovered": [a for a in self.autos.values() if a.get("first_seen")], "events": EVENTS, "schema_version": self.s.schema_version(),
                 "keys": self.keys.list(), "incidents": [{"id": i, "title": x["title"], "severity": x["severity"], "status": d.state[i]["status"], "episode": d.state[i]["episode"], "log": d.state[i]["log"]} for i, x in d.incidents.items()],
                 "jobs": self.jobs.list(limit=120), "job_counts": self.jobs.counts(), "audit": self.audit.entries(limit=400), "audit_ok": self.audit.verify(),
                 "integrations": self.integrations(), "roles": self.roles.matrix(), "users": USERS, "settings": self.settings()}
 
 
-def demo_run(path=":memory:", steps=None):
+def demo_run(path=":memory:", until=None):
     """Sunday evening, 21:00: Tripwire receives the week's runs. A Zapier delivery arrives twice and is
     stored once, a forged webhook and a replayed old one are refused, a Make test bundle lands in the
     error queue, and an n8n webhook outage loses six executions that the poll backfills. Incidents
@@ -875,7 +1012,10 @@ def demo_run(path=":memory:", steps=None):
     and replayed; the dunning incident after the finance owner's approval. The service restarts and
     forgets nothing. Theo corrects the six rejected unsubscribes on the repair bench. Monday morning the
     digest goes out, the Calendly login is renewed, a new n8n workflow is discovered and reviewed, and
-    the HubSpot login fails again, so its incident comes back as a second episode."""
+    the HubSpot login fails again, so its incident comes back as a second episode.
+
+    until="alerts" stops on Sunday evening once the alerts are out, before anyone has done anything: that is
+    where the console starts."""
     from .platform import logs
     logs.setup()
     natives, _ = world.generate()
@@ -907,6 +1047,9 @@ def demo_run(path=":memory:", steps=None):
     k = svc.issue_key("ines", "kai", "BI dashboard, read only")
     svc.revoke_key("ines", k["id"])
     _ = lead
+    for c in world.CHANGES:
+        body = json.dumps({k: v for k, v in c.items() if k != "cause"}).encode()
+        svc.change_webhook({"X-Tripwire-Signature": sign(svc.s.setting("changes_secret"), body, clock[0])}, body)
     lost = [n for n in natives if n.get("workflowId") == "A-14" and "2026-11-22T09" <= n["startedAt"] < "2026-11-22T21"]
     for n in natives:
         if n not in lost:
@@ -924,6 +1067,8 @@ def demo_run(path=":memory:", steps=None):
     svc.detect()
     svc.check_connections()
     drain(2)
+    if until == "alerts":
+        return svc
     d = svc.desk()
     p1 = [i for i, x in d.incidents.items() if x["severity"] == "P1"]
     late = {"INC-103", "INC-104"}
@@ -939,6 +1084,7 @@ def demo_run(path=":memory:", steps=None):
     svc.propose("theo", "INC-107")
     attempt(svc.approve, "theo", "INC-107")                                   # his own plan
     attempt(svc.approve, "priya", "INC-107")                                  # not her automation
+    svc.confirm_cause("sam", "INC-107", "C-09")
     svc.approve("sam", "INC-107")
     svc.run_replay("theo", "INC-107")
     svc.run_replay("theo", "INC-107")                                         # a double click
@@ -949,6 +1095,17 @@ def demo_run(path=":memory:", steps=None):
     svc.approve("priya", "INC-111")
     svc.run_replay("theo", "INC-111")
     drain(2)
+    svc.verify_fix("theo", "INC-108", "Made the folder again and pointed step 2 at it.")
+    svc.propose("theo", "INC-108")
+    svc.approve("priya", "INC-108")
+    svc.run_replay("theo", "INC-108")                                         # stops: Xero refuses bills from the locked period
+    drain(1)
+    attempt(svc.run_replay, "theo", "INC-108")
+    svc.verify_fix("theo", "INC-108", "Priya unlocked the period up to 19 Nov.")
+    svc.run_replay("theo", "INC-108")
+    drain(1)
+    attempt(svc.set_target, "sam", "A-02", .95)                               # not his automation
+    svc.set_target("priya", "A-12", .9)
     svc = Service(store, natives=natives, key_token=svc.keys._token)           # a deploy: the service restarts
     svc.adapters["Slack"].calls = []
     bench = svc.bench("INC-114")
@@ -972,7 +1129,7 @@ def demo_run(path=":memory:", steps=None):
     attempt(svc.update_setting, "priya", "escalate_minutes", 20)
     attempt(svc.update_setting, "ines", "escalate_minutes", 0)
     svc.update_setting("ines", "escalate_minutes", 20)
-    clock[0] = float(calendar.timegm((2026, 11, 24, 8, 0, 0)))
+    clock[0] = float(calendar.timegm((2026, 11, 24, 8, 12, 0)))
     new = world.REFUNDS
     hook("n8n", new)
     rng = random.Random(1124)
