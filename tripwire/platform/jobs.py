@@ -42,6 +42,10 @@ class Jobs:
         r = self.s.x("SELECT * FROM jobs WHERE id=?", (job_id,)).fetchone()
         return None if r is None else self._row(r)
 
+    def find(self, key):
+        r = self.s.x("SELECT id FROM jobs WHERE idempotency_key=?", (key,)).fetchone()
+        return r and r["id"]
+
     def _row(self, r):
         d = dict(r)
         d["payload"] = json.loads(d["payload"])

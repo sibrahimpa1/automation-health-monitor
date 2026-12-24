@@ -14,11 +14,10 @@
   /* ---------- state ---------- */
   const blank = () => ({ status: "open", fix_verified: false, proposed_by: null, approved_by: null, failed: 0, episode: 1, handled: [], repaired: {}, discarded: {}, blocked: null, cause: null, attempts: 0, log: [], notify: false, planned: false, unlocked: false, res: null, edits: {} });
   const fresh = () => ({ user: "theo", theme: "light", t: 0, rules: JSON.parse(JSON.stringify(D.rules)), quiet: D.quiet.slice(), renew: {}, targets: {}, log: [], inc: Object.fromEntries(D.incidents.map(i => [i.id, blank()])) });
-  let S = fresh(), filter = "open", chFilter = "all", trial = "", slot = SLOTS - 1, player = null, running = null, allRuns = false, pick = null, show = "all", tab = "cause";
-  try {
-    const o = JSON.parse(localStorage.getItem(KEY));
-    if (o && has(U, o.user) && D.incidents.every(i => has(o.inc, i.id))) S = { ...S, ...o };
-  } catch (e) { /* no storage, or an old shape: start fresh */ }
+  let S = fresh(), filter = "open", chFilter = "all", trial = "", slot = SLOTS - 1, player = null, allRuns = false, pick = null, show = "all", tab = "cause";
+  const running = {};       // {incident: token} for the replays this tab drives
+  const stored = text => { try { const o = JSON.parse(text); return o && has(U, o.user) && D.incidents.every(i => has(o.inc, i.id)) ? o : null; } catch (e) { return null; } };
+  try { S = { ...S, ...stored(localStorage.getItem(KEY)) }; } catch (e) { /* no storage: start fresh */ }
   Object.values(S.inc).forEach(st => { if (st.status === "running") st.status = "stopped"; });      // the page was closed in the middle
   const save = () => { try { localStorage.setItem(KEY, JSON.stringify(S)); } catch (e) { /* private window */ } };
 
@@ -65,9 +64,16 @@
     setTimeout(() => t.remove(), undo ? 9000 : 4000);
   }
   function change(text, fn) {
-    const before = JSON.stringify(S);
-    fn(); save(); render();
-    toast(text, () => { S = JSON.parse(before); save(); render(); });
+    // undo puts back only what this changed, and only while it is still as this left it: another replay may be running
+    const parts = o => Object.fromEntries([...Object.entries(o.inc).map(([k, v]) => [`inc/${k}`, v]), ...["rules", "quiet", "renew", "targets", "log"].map(k => [k, o[k]])].map(([k, v]) => [k, JSON.stringify(v)]));
+    const a = parts(S); fn(); const b = parts(S), hit = Object.keys(a).filter(k => a[k] !== b[k]);
+    save(); render();
+    toast(text, () => {
+      const c = parts(S);
+      if (hit.some(k => c[k] !== b[k])) return toast("It has changed since, so this can't be undone.");
+      hit.forEach(k => { const id = k.split("/")[1], v = JSON.parse(a[k]); if (id) S.inc[id] = v; else S[k] = v; });
+      save(); render();
+    });
   }
   function ask(title, field, button, done) {
     const d = $("#dlg"); d.className = "";
@@ -260,7 +266,7 @@
       return change(`${id} resolved.`, () => { propose(); begin(i); finish(i); });
     }
     if (a === "approve") return change("Approved.", () => { st.status = "approved"; st.approved_by = S.user; log(id, "approved the plan"); });
-    if (a === "halt") { running = null; st.status = "stopped"; log(id, `stopped the replay: ${st.res.waiting} not touched`); save(); return render(); }
+    if (a === "halt") { delete running[id]; st.status = "stopped"; log(id, `stopped the replay: ${st.res.waiting} not touched`); save(); return render(); }
     if (a === "run") return replay(i);
   }
   function tally(i) {
@@ -280,7 +286,7 @@
     log(i.id, `replayed: ${r.recovered} recovered${r.already ? `, ${r.already} already there` : ""}`);
   }
   async function replay(i) {
-    const id = i.id, st = S.inc[id], p = planOf(id), mine = running = {}, wait = ms => new Promise(f => setTimeout(f, ms));
+    const id = i.id, st = S.inc[id], p = planOf(id), mine = running[id] = {}, wait = ms => new Promise(f => setTimeout(f, ms));
     $$("#toasts .toast").forEach(t => t.remove());          // an undo from before the replay would take back writes that happened
     begin(i); tab = "runs"; save(); render();
     const draw = () => { if (here()[0] !== "incident" || here()[1] !== id || !$("#prog")) return; const g = progress(i); $("#stage").textContent = g.stage; $("#prog").textContent = `${g.n} of ${g.of}`; $(".bar").setAttribute("aria-valuenow", g.n); $(".bar i").style.width = `${g.n / g.of * 100}%`; if ($("#grid")) { const x = $("#grid .scroll").scrollLeft; $("#grid").innerHTML = grid(i); $("#grid .scroll").scrollLeft = x; } };
@@ -288,19 +294,19 @@
       for (const run of p.stages[st.res.stage].runs) {
         if (resOf(st, run)) continue;
         await wait(st.res.stage === 2 ? Math.max(40, Math.min(160, 2400 / p.replay)) : 380);
-        if (running !== mine) return;
+        if (running[id] !== mine) return;
         const no = !st.unlocked && D.stops[id][run];
         st.res.results.push({ run, result: no ? "failed" : D.outcomes[id][st.notify ? "notify" : "quiet"][run] }); tally(i);
         if (no) {
-          running = null; Object.assign(st, { status: "stopped", failed: 1, blocked: { ...no, run, stage: p.stages[st.res.stage].name } });
+          delete running[id]; Object.assign(st, { status: "stopped", failed: 1, blocked: { ...no, run, stage: p.stages[st.res.stage].name } });
           log(id, `replay stopped at ${run}: ${no.error.replace(/\.$/, "")}. ${st.res.recovered + st.res.already} done, ${st.res.waiting} not touched`);
           save(); render(); return toast(`${no.app} refused ${run}. The replay stopped there.`);
         }
         save(); draw();
       }
-      st.res.stage++; draw(); await wait(420); if (running !== mine) return;
+      st.res.stage++; draw(); await wait(420); if (running[id] !== mine) return;
     }
-    running = null; finish(i); save(); render(); toast(`${id}: ${st.res.recovered + st.res.already} of ${p.replay} runs recovered.`);
+    delete running[id]; finish(i); save(); render(); toast(`${id}: ${st.res.recovered + st.res.already} of ${p.replay} runs recovered.`);
   }
 
   /* ---------- report ---------- */
@@ -466,7 +472,7 @@
     if ("find" in d) return find();
     if ("menu" in d) return menu(m.hidden);
     if (d.themeTo) { S.theme = d.themeTo; save(); render(); return menu(false); }
-    if ("reset" in d) { const before = JSON.stringify(S), theme = S.theme; running = null; S = { ...fresh(), theme }; pick = null; save(); render(); menu(false); return toast("Demo started over.", () => { S = JSON.parse(before); Object.values(S.inc).forEach(st => { if (st.status === "running") st.status = "stopped"; }); save(); render(); }); }
+    if ("reset" in d) { const before = JSON.stringify(S), theme = S.theme; for (const k in running) delete running[k]; S = { ...fresh(), theme }; pick = null; save(); render(); menu(false); return toast("Demo started over.", () => { S = JSON.parse(before); Object.values(S.inc).forEach(st => { if (st.status === "running") st.status = "stopped"; }); save(); render(); }); }
     if (d.as) { S.user = d.as; save(); return render(); }
     if (d.slot) { if (player) play(); return setSlot(+d.slot); }
     if (d.pick) { if (innerWidth <= 1100) { const i = INC[D.health[d.pick].incidents[0]]; location.hash = i ? `#incident/${i.id}` : `#automation/${d.pick}`; return; } pick = d.pick; $$("#rows .strip").forEach(b => b.setAttribute("aria-pressed", b.dataset.pick === pick)); $("#panel").innerHTML = panel(); return; }
@@ -511,5 +517,13 @@
   const hover = e => { const w = e.target.closest && e.target.closest("[data-wire]"), t = e.target.closest && e.target.closest("[data-tip]"); if (w) { const r = w.getBoundingClientRect(), k = Math.max(0, Math.min(SLOTS - 1, Math.floor((e.clientX - r.left) / r.width * SLOTS))); return tip(k <= slot ? slotTip(w.dataset.wire, k) : "", e.clientX, r.top); } if (t) { const r = t.getBoundingClientRect(); return tip(t.dataset.tip, r.left + r.width / 2, r.top); } tip(); };
   document.addEventListener("pointermove", hover); document.addEventListener("focusin", e => { if (e.target.closest("[data-tip]")) hover(e); else tip(); }); document.addEventListener("scroll", () => tip(), { passive: true });
   window.addEventListener("hashchange", render);
+  // the same demo open in another tab: take its changes, except for a replay this tab is in the middle of
+  let due = null;
+  window.addEventListener("storage", e => {
+    const o = e.key === KEY && stored(e.newValue); if (!o) return;
+    for (const id in running) if (o.inc[id].status === "running") o.inc[id] = S.inc[id]; else delete running[id];
+    S = { ...S, ...o };
+    due = due || setTimeout(() => { due = null; if (!$("#dlg").open && !document.activeElement.matches("input[type=text]")) render(); }, 200);
+  });
   render();
 })();

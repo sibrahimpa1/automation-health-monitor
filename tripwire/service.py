@@ -38,7 +38,7 @@ from .alerts import DEFAULT_RULES, in_quiet, slack_payload, slack_text
 from .desk import Denied, Desk, blank, gate
 from .detect import annotate
 from .explain import explain
-from .incidents import build, health, signature
+from .incidents import SEV_ORDER, build, health, signature
 from .normalize import BadPayload, normalize
 from .platform import webhooks as WH
 from .platform.adapters import LiveHook, LivePagerDuty, LiveSlack, Mock, pick
@@ -161,7 +161,7 @@ class Service:
         self._load_autos()
         for kind, fn in {"run.ingest": lambda p, j: self._ingest(p["platform"], p["payload"], "webhook"), "platform.poll": lambda p, j: self._poll(p["platform"]),
                          "alert.send": lambda p, j: self._alert(p), "alert.escalate": lambda p, j: self._escalate(p), "digest.send": lambda p, j: self._digest(p["date"]),
-                         "replay.run": lambda p, j: self._replay(p["incident"], p["user"]), "replay.stage": lambda p, j: self._replay(p["incident"], p["user"]),
+                         "replay.run": lambda p, j: self._replay(p), "replay.stage": lambda p, j: self._replay(p),
                          "change.ingest": lambda p, j: self._store_change(p), "repair.run": lambda p, j: self._repair(p),
                          "connections.check": lambda p, j: self._check_connections(), "connection.warn": lambda p, j: self._warn(p),
                          "webhook.deliver": lambda p, j: self._deliver(p)}.items():
@@ -428,11 +428,12 @@ class Service:
         if aid not in self.autos:
             raise KeyError(aid)
         old, new = self.autos[aid], RG.edited(self.autos[aid], change, world.PEOPLE)
+        vetted = old["reviewed"] or old.get("vetted")       # an edit that waits for its review doesn't loosen anything
         if USERS[who]["role"] != "Lead":
             # the owner approves replays and the effects decide which need approval, so whoever runs replays can't set either alone
             why = "Someone else has to make you the owner." if new["owner"] == who != old["owner"] else \
-                "Only the ops lead can change the owner of a reviewed automation." if old["reviewed"] and new["owner"] != old["owner"] else \
-                "Only the ops lead can say a step no longer sends or writes." if old["reviewed"] and any(RG.weaker(a["effect"], b["effect"]) for a, b in zip(old["steps"], new["steps"])) else None
+                "Only the ops lead can change the owner of a reviewed automation." if vetted and new["owner"] != old["owner"] else \
+                "Only the ops lead can say a step no longer sends or writes." if vetted and any(RG.weaker(a["effect"], b["effect"]) for a, b in zip(old["steps"], new["steps"])) else None
             if why:
                 self._deny(who, "automation.review", f"automation:{aid}", why)
                 raise Denied(why)
@@ -479,7 +480,7 @@ class Service:
             runs = self.runs()
             by, stored = {r["id"]: r for r in runs}, self.s.list("incidents", limit=100000)
             known, n = {r["sig"]: r for r in stored}, 101 + len(stored)
-            built, fresh, back = build(runs, self.now(), self.autos), [], []
+            built, fresh, back, gone = build(runs, self.now(), self.autos), [], [], []
             spent = BG.events(runs, built)        # before settled runs are left out: recovering one doesn't undo the wait
             for inc in built:
                 rec = known.get(signature(inc))
@@ -501,6 +502,10 @@ class Service:
                 if rec["result"]:
                     d.results[iid] = rec["result"]
                 now_units = [u for u in self._units(inc) if u not in set(st["handled"])]
+                if not now_units and st["status"] not in ("resolved", "closed"):        # the run that was missing came in late
+                    st.update(status="resolved", blocked=None)
+                    st["log"].append({"who": "system", "what": "resolved: nothing is left to recover", "at": self.stamp()})
+                    gone.append(iid)
                 if st["status"] in ("resolved", "closed"):
                     new = [u for u in now_units if u not in set(st.get("settled", []))]
                     if new:
@@ -512,7 +517,7 @@ class Service:
             if saved:
                 d.apps.restore(saved)
             self._desk = d
-            for iid in fresh + back:
+            for iid in fresh + back + gone:
                 self._save(iid)
             self._key = self._cache_key()
             for iid in back:
@@ -522,9 +527,11 @@ class Service:
     @staticmethod
     def _narrow(inc, units, by):
         """Keep only this episode's runs in the incident, and what follows from them."""
+        if not units:
+            return
         if inc["cause"] == "missed_schedule":
             inc.update(missed=units, first=units[0], last=units[-1])
-        elif units and len(units) != len(inc["runs"]):
+        elif len(units) != len(inc["runs"]):
             inc.update(runs=units, first=by[units[0]]["at"], last=by[units[-1]]["at"], value_cents=sum(by[u]["steps"][0]["input"].get("amount_cents", 0) for u in units))
 
     def _reopen(self, d, inc, new):
@@ -572,26 +579,42 @@ class Service:
         return now
 
     def detect(self):
-        """Queue one alert per incident episode (held in quiet hours unless P1) and an escalation per P1."""
+        """Queue one alert per incident episode (held in quiet hours unless P1), another when it becomes more
+        serious, and an escalation per P1."""
         d, now, out = self.desk(), self.now(), []
         for iid, inc in d.incidents.items():
             st = d.state[iid]
             if st["status"] in ("resolved", "closed"):
                 continue
             sig, at = f"{signature(inc)}:{st['episode']}", self._hold(now, inc["severity"])
-            r = self.jobs.enqueue("alert.send", {"incident": iid, "episode": st["episode"], "channel": self.s.setting("rules")[inc["severity"]]["channel"], "due": at.strftime("%Y-%m-%dT%H:%M")},
-                                  key=f"alert:{sig}", max_attempts=self.s.setting("max_attempts"), delay=(at - now).total_seconds())
-            if not r["duplicate"]:
+            job = {"incident": iid, "episode": st["episode"], "severity": inc["severity"], "channel": self.s.setting("rules")[inc["severity"]]["channel"], "due": at.strftime("%Y-%m-%dT%H:%M")}
+            send = lambda key: self.jobs.enqueue("alert.send", job, key=key, max_attempts=self.s.setting("max_attempts"), delay=(at - now).total_seconds())  # noqa: E731, B023
+            r = send(f"alert:{sig}")
+            if r["duplicate"]:
+                told = [self.jobs.get(r["id"])["payload"].get("severity", "P1"), *(x for x in SEV_ORDER if self.jobs.find(f"alert:{sig}:{x}"))]
+                if SEV_ORDER[inc["severity"]] < min(SEV_ORDER[x] for x in told):
+                    send(f"alert:{sig}:{inc['severity']}")
+                    out.append(iid)
+            else:
                 out.append(iid)
                 self._event("incident.opened" if st["episode"] == 1 else "incident.reopened", f"{iid}:{st['episode']}",
                             {"incident": iid, "severity": inc["severity"], "title": inc["title"], "episode": st["episode"], "runs": len(self._units(inc))})
-                if inc["severity"] == "P1":
-                    self.jobs.enqueue("alert.escalate", {"incident": iid, "episode": st["episode"]}, key=f"escalate:{sig}", delay=60 * self.s.setting("escalate_minutes"))
+            if inc["severity"] == "P1":
+                self.jobs.enqueue("alert.escalate", {"incident": iid, "episode": st["episode"]}, key=f"escalate:{sig}", delay=60 * self.s.setting("escalate_minutes"))
         return out
 
+    def _current(self, p):
+        """The incident's state, or None if this job is about an earlier episode or the incident is gone."""
+        st = self.desk().state.get(p["incident"])
+        return st if st and st["episode"] == p["episode"] else None
+
     def _alert(self, p):
-        d = self.desk()
-        inc, again, rule = d.incidents[p["incident"]], p["episode"] > 1, None
+        d, st = self.desk(), self._current(p)
+        if not st or st["status"] in ("resolved", "closed"):       # it waited for the morning and somebody was faster
+            return {"skipped": "already settled"}
+        inc, again = d.incidents[p["incident"]], p["episode"] > 1
+        if SEV_ORDER[inc["severity"]] < SEV_ORDER[p.get("severity", "P1")]:
+            return {"skipped": f"replaced: it is {inc['severity']} now"}
         rule = self.s.setting("rules")[inc["severity"]]
         payload = slack_payload(inc, self.explanation(p["incident"]), self.autos)
         extra, top = [f"{self.budget(inc['automation'])['used']:.0%} of the week's error budget used"], next(iter(self.suspects(p["incident"])["suspects"]), None)
@@ -610,8 +633,11 @@ class Service:
 
     def _escalate(self, p):
         d, key = self.desk(), p["incident"] + (f":{p['episode']}" if p["episode"] > 1 else "")
-        st = d.state[p["incident"]]
-        if st["status"] != "open" or st["episode"] != p["episode"]:
+        st = self._current(p)
+        if not st or st["status"] in ("resolved", "closed") and not any(x["what"] == "acknowledged" for x in st["log"]):
+            self.s.put("escalations", key, {"incident": p["incident"], "outcome": "not needed: it is settled"}, status="not needed")
+            return {"paged": False}
+        if st["status"] != "open":
             who = next((x["who"] for x in reversed(st["log"]) if x["what"] == "acknowledged"), None)
             self.s.put("escalations", key, {"incident": p["incident"], "outcome": f"not needed: acknowledged by {USERS[who]['name'] if who else 'someone'}"}, status="not needed")
             return {"paged": False}
@@ -715,27 +741,31 @@ class Service:
         with self._deny_after(who, "replay.run", f"incident:{iid}"), self._tx():
             d = self._fresh(iid, expect)
             st = d.state[iid]
-            job = {"incident": iid, "user": who}
             if st["status"] == "running":
                 return {"status": "running", "duplicate": True}
             d.start(iid, who)
             st["log"][-1]["at"] = self.stamp()
             self._save(iid)
             self._do(who, "replay.queued", f"incident:{iid}", {"attempt": st["attempts"]})
-            return self.jobs.enqueue("replay.run", job, key=f"replay:{iid}:{st['episode']}:{st['attempts']}", max_attempts=self.s.setting("max_attempts"))
+            return self.jobs.enqueue("replay.run", {"incident": iid, "user": who, "attempt": st["attempts"]}, key=f"replay:{iid}:{st['episode']}:{st['attempts']}", max_attempts=self.s.setting("max_attempts"))
 
     def halt_replay(self, who, iid, expect=None):
         """Stop a replay between two batches. What it did stays done."""
         return self._desk_act(who, "replay.run", iid, "halt", expect=expect)
 
-    def _replay(self, iid, who):
+    def _replay(self, p):
         """One batch of one stage, saved with everything it did, and a job for the next. If the worker dies
         in the middle, the batch never happened as far as the state knows, and its writes are keyed."""
+        iid, who, attempt = p["incident"], p["user"], p.get("attempt")
         with self._tx():
             d = self.desk()
-            st, p = d.state[iid], d.plans.get(iid)
+            st, p = d.state.get(iid), d.plans.get(iid)
+            if not st:
+                return {"skipped": "the incident is gone"}
             if st["status"] != "running":
                 return {"skipped": f"the replay is {st['status']}"}
+            if attempt not in (None, st["attempts"]):       # it was stopped and started again: that chain carries on, not this one
+                return {"skipped": "a later start took over"}
             seen, was = len(st["log"]), d.results[iid]["stage"]
             res = d.advance(iid, who, limit=p["batch"])
             for e in st["log"][seen:]:
@@ -744,7 +774,7 @@ class Service:
             out = {k: res[k] for k in ("recovered", "already", "failed", "dead", "waiting")}
             if st["status"] == "running":
                 wait = p["delay_s"] if res["stage"] == was else self.s.setting("canary_wait_seconds")
-                self.jobs.enqueue("replay.stage", {"incident": iid, "user": who}, key=f"stage:{iid}:{st['episode']}:{st['attempts']}:{len(res['results'])}:{res['stage']}",
+                self.jobs.enqueue("replay.stage", {"incident": iid, "user": who, "attempt": st["attempts"]}, key=f"stage:{iid}:{st['episode']}:{st['attempts']}:{len(res['results'])}:{res['stage']}",
                                   max_attempts=self.s.setting("max_attempts"), delay=wait)
                 return out
             if st["status"] == "stopped":
@@ -808,9 +838,10 @@ class Service:
         with self._tx():
             d, iid, run = self.desk(), p["incident"], p["run"]
             inc, rec = d.incidents[iid], d.state[iid]["repaired"][run]
-            res = execute(RP.one_plan(inc, d.runs[run]), inc, d.apps, self.autos)
-            if res["failed"]:
-                raise ConnectionError(res["results"][0]["error"])
+            if run not in d.retried:             # somebody may have put it through in the platform in the meantime
+                res = execute(RP.one_plan(inc, d.runs[run]), inc, d.apps, self.autos)
+                if res["failed"]:
+                    raise ConnectionError(res["results"][0]["error"])
             rec["result"] = "recovered"
             self.s.put("repairs", f"{iid}:{run}", {"incident": iid, "run": run, "field": "email", **{k: rec[k] for k in ("before", "value", "by")}, "at": self.stamp()}, status="recovered")
             self._save(iid)

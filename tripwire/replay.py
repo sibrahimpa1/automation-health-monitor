@@ -18,12 +18,16 @@ def idem_key(automation: str, trigger: str, step: int) -> str:
     return hashlib.sha256(f"{automation}|{trigger}|{step}".encode()).hexdigest()[:24]
 
 
-def plan_run(inc: dict, run: dict, notify: bool = False) -> dict:
+def plan_run(inc: dict, run: dict, notify: bool = False, retried: bool = False) -> dict:
     cause, steps = inc["cause"], run["steps"]
     item = {"run": run["id"], "trigger": run["trigger"], "at": run["at"], "mode": "resume", "skip": [], "do": [], "held_sends": [], "sends": [], "check_first": False}
     if cause == "duplicate":
         item["mode"] = "noop"
         item["skip"] = [{"step": i, "why": "already in the target app"} for i in range(len(steps))]
+        return item
+    if retried:
+        item["mode"] = "noop"
+        item["skip"] = [{"step": i, "why": "a later run did it"} for i in range(len(steps))]
         return item
     if cause == "bad_data":
         item["mode"] = "dead_letter"
@@ -53,13 +57,14 @@ def plan_run(inc: dict, run: dict, notify: bool = False) -> dict:
     return item
 
 
-def plan(inc: dict, runs_by_id: dict, notify: bool = False, autos: dict = BY_ID) -> dict:
+def plan(inc: dict, runs_by_id: dict, notify: bool = False, autos: dict = BY_ID, retried=()) -> dict:
+    """`retried` are the runs the platform has since put through itself (see incidents.retried)."""
     a = autos[inc["automation"]]
     if inc["cause"] == "missed_schedule":
         items = [{"run": f"backfill:{d[:10]}", "trigger": f"schedule_{d[:10]}", "at": d, "mode": "backfill", "skip": [], "do": list(range(len(a["steps"]))), "via": [[s["app"], s["effect"]] for s in a["steps"]],
                   "held_sends": [], "sends": [i for i, s in enumerate(a["steps"]) if s["effect"] == "send"], "check_first": False} for d in inc["missed"]]
     else:
-        items = [plan_run(inc, runs_by_id[r], notify) for r in inc["runs"]]
+        items = [plan_run(inc, runs_by_id[r], notify, r in retried) for r in inc["runs"]]
     active = [x for x in items if x["mode"] in ("resume", "backfill")]
     pace = {"rate_limit": (3, 60), "upstream_error": (5, 30), "quota": (5, 60)}.get(inc["cause"], (100, 0))
     sends = sum(len(x["sends"]) for x in items)

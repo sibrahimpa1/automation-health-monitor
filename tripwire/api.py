@@ -15,7 +15,7 @@ from __future__ import annotations
 import os
 
 try:
-    from fastapi import Body, Depends, FastAPI, Header, HTTPException, Request, Response
+    from fastapi import Body, Depends, FastAPI, Header, HTTPException, Query, Request, Response
     from fastapi.responses import JSONResponse, PlainTextResponse
 except ImportError:  # pragma: no cover
     FastAPI = None
@@ -331,8 +331,8 @@ def make_app(svc=None, trust_x_user=None):
         return {"ok": True}
 
     @app.get("/api/audit")
-    def audit(action: str = None, actor_: str = None, offset: int = 0, limit: int = 50, who: str = Depends(admin)):
-        return {**svc.audit_page(action, actor_, offset, limit), "verify": svc.audit.verify()}
+    def audit(action: str = None, person: str = Query(None, alias="actor"), offset: int = 0, limit: int = 50, who: str = Depends(admin)):
+        return {**svc.audit_page(action, person, offset, limit), "verify": svc.audit.verify()}
 
     @app.get("/api/exports/{what}.csv")
     def export(what: str, who: str = Depends(actor)):
@@ -371,7 +371,8 @@ def _service():
     from .platform.store import Store
     setup()
     demo = os.environ.get("TRIPWIRE_DEMO") == "1"
-    natives = [world.shift(n, (date.today() - world.NOW.date()).days - 1) for n in world.generate()[0]] if demo else []
+    days = (date.today() - world.NOW.date()).days - 1
+    natives = [world.shift(n, days) for n in world.generate()[0]] if demo else []
     svc = Service(Store(os.environ.get("TRIPWIRE_DB", "var/tripwire.db")), natives=natives, demo=demo)
     boot = os.environ.get("TRIPWIRE_BOOTSTRAP_KEY")
     if boot and not svc.keys.resolve(boot):
@@ -379,6 +380,11 @@ def _service():
     if demo and not svc.s.counts("runs"):
         for n in natives:
             svc._ingest(platform_of(n), n, "webhook")
+        for c in world.CHANGES:
+            svc._store_change({**{k: v for k, v in c.items() if k != "cause"}, "at": world.moved(c["at"], days)})
+        for c in svc.s.list("connections", limit=1000):
+            if c["expires"]:
+                svc.s.put("connections", c["app"], {**{k: v for k, v in c.items() if not k.startswith("_")}, "expires": world.moved(c["expires"], days)}, status="ok")
     return make_app(svc)
 
 

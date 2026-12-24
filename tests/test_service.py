@@ -62,7 +62,8 @@ def test_poll_backfills_the_webhook_gap(svc):
 
 def test_alerts_quiet_hours_and_retry(svc):
     alerts = {a["incident"] + (f":{a['episode']}" if a["episode"] > 1 else ""): a for a in svc.snapshot()["alerts"]}
-    assert len(alerts) == len(world.SCENARIOS) + 1
+    # INC-111 and INC-114 were held for the morning and settled on Sunday evening, so nobody hears about them
+    assert {k for k in alerts if ":" not in k} == {f"INC-{101 + k}" for k in range(len(world.SCENARIOS))} - {"INC-111", "INC-114"} and len(alerts) == len(world.SCENARIOS) - 1
     assert all(a["sent"].startswith("2026-11-23T21") for k, a in alerts.items() if a["severity"] == "P1" and ":" not in k)
     assert alerts["INC-107:2"]["title"].startswith("Back again") and alerts["INC-107:2"]["sent"].startswith("2026-11-24T08")
     assert all(a["sent"] == "2026-11-24T07:00" for a in alerts.values() if a["severity"] != "P1")    # held, and the digest

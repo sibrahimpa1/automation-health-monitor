@@ -13,6 +13,7 @@ from __future__ import annotations
 
 from .detect import BLOCKING_FIX
 from .canary import stages
+from .incidents import retried
 from .replay import SandboxApps, execute, plan, tally
 from .world import BY_ID, PEOPLE
 
@@ -79,6 +80,7 @@ class Desk:
         self.apps = SandboxApps(incidents, self.runs)
         self.state = {i["id"]: blank() for i in incidents}
         self.plans, self.results = {}, {}
+        self.retried = retried(list(self.runs.values()))
 
     def _act(self, iid, user, action):
         if user not in ROLES:
@@ -115,7 +117,7 @@ class Desk:
 
     def propose(self, iid, user, notify=False):
         st, inc = self._act(iid, user, "plan")
-        self.plans[iid] = plan(inc, self.runs, notify, self.autos)
+        self.plans[iid] = plan(inc, self.runs, notify, self.autos, self.retried)
         st.update(status="planned", proposed_by=user, approved_by=None)
         self._log(iid, user, f"proposed a replay of {self.plans[iid]['replay']} runs" + (" with notifications" if notify else ""))
         return self.plans[iid]
@@ -155,7 +157,8 @@ class Desk:
             stage = p["stages"][res["stage"]]
             todo = [r for r in stage["runs"] if r not in done]
             for run in todo[:limit]:
-                out = execute({"items": [items[run]]}, inc, self.apps, self.autos)["results"][0]
+                # the platform may have retried it since the plan was made
+                out = {"run": run, "result": "found, already there"} if run in self.retried else execute({"items": [items[run]]}, inc, self.apps, self.autos)["results"][0]
                 res["results"].append(out)
                 if out["result"] == "failed":
                     self._count(iid)

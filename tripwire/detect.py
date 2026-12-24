@@ -1,6 +1,7 @@
 """Finding what broke. Loud failures are classified from the error; silent ones from what the runs did."""
 from __future__ import annotations
 
+import math
 import re
 from datetime import datetime, timedelta
 
@@ -64,35 +65,59 @@ def annotate(run: dict, autos: dict = BY_ID) -> dict:
     return run
 
 
-def failure_of(run: dict) -> dict | None:
-    """(step index, cause) for one run, or None if it's healthy."""
+def carried(runs: list) -> set:
+    """{(automation, app, action, field)} for every required field some run reported with a value. Only then
+    does a run that leaves the field out say something: some platforms never report it at all."""
+    return {(r["automation"], s["app"], s["action"], f) for r in runs for s in r["steps"] for f in s.get("required", ()) if not is_blank(s["input"].get(f))}
+
+
+def is_blank(v) -> bool:
+    return v is None or v == [] or v == {} or isinstance(v, str) and not v.strip()
+
+
+def failure_of(run: dict, seen: set = frozenset()) -> dict | None:
+    """(step index, cause) for one run, or None if it's healthy. `seen` comes from carried()."""
     steps = run["steps"]
     for i, s in enumerate(steps):
         if s["status"] == "error":
             sent = any(p["status"] == "ok" and p.get("effect") == "send" for p in steps[:i])
             return {"step": i, "cause": classify_error(s["error"], sent)}
+    if run["status"] == "error":        # it crashed or was cancelled, and no step says so
+        return {"step": next((i for i, s in enumerate(steps) if s["status"] != "ok"), len(steps) - 1), "cause": "unknown"}
     if run["status"] == "success":
         for i, s in enumerate(steps):
-            for f in s.get("required", ()):
-                if f in s["input"] and not str(s["input"][f]).strip():
+            for f in s.get("required", ()) if s["status"] == "ok" else ():
+                if is_blank(s["input"][f]) if f in s["input"] else s["input"] and (run["automation"], s["app"], s["action"], f) in seen:
                     return {"step": i, "cause": "silent_blank", "field": f}
     return None
 
 
 def filter_breaks(runs: list, floor: float = .1, window: int = 8) -> dict:
-    """{automation: index where it broke} for filters that used to pass and now stop nearly everything."""
-    out = {}
-    by = {}
+    """{automation: ids of the runs it lost} for filters that used to pass and then stopped nearly everything.
+    How long a streak has to be depends on how much the filter normally stops: one that drops two runs in
+    three needs a much longer one than a filter that drops one in ten."""
+    out, by = {}, {}
     for r in runs:
         by.setdefault(r["automation"], []).append(r)
     for aid, rs in by.items():
-        filt = [i for i, r in enumerate(rs) if r["status"] == "filtered"]
-        if len(filt) < window:
-            continue
-        first = filt[0]
-        before, after = rs[:first], rs[first:]
-        if len(before) >= window and sum(r["status"] == "filtered" for r in after) / len(after) >= 1 - floor:
-            out[aid] = rs[first]["id"]
+        stopped, k, before = [r["status"] == "filtered" for r in rs], 0, 0
+        n = 0                                    # runs outside a break so far, `before` of them filtered
+        while k < len(rs):
+            if not stopped[k]:
+                k, n = k + 1, n + 1
+                continue
+            end, lost, passed = k, 0, 0          # as far as nearly everything is stopped, allowing for the odd one through
+            for m in range(k, len(rs)):
+                lost, passed = lost + stopped[m], 0 if stopped[m] else passed + 1
+                if passed > 2 or lost / (m - k + 1) < 1 - floor:
+                    break
+                end = m if stopped[m] else end
+            ids = [r["id"] for r, s in zip(rs[k:end + 1], stopped[k:end + 1]) if s]
+            if n >= window and len(ids) >= max(window, math.ceil(math.log(1e-5) / math.log((before + 1) / (n + 2)))):
+                out.setdefault(aid, set()).update(ids)
+            else:
+                n, before = n + end + 1 - k, before + len(ids)
+            k = end + 1
     return out
 
 
@@ -108,10 +133,10 @@ def missed_runs(runs: list, now: datetime = NOW, autos: dict = BY_ID, lookback: 
             continue
         h, m = map(int, a["schedule"].split(":"))
         seen = {r["at"][:10] for r in runs if r["automation"] == aid}
-        d = first
+        d, born = first, a.get("first_seen") or ""         # a day before Tripwire knew it proves nothing
         while d <= now:
             due = d + timedelta(hours=h, minutes=m)
-            if due + timedelta(minutes=30) < now and d.strftime("%Y-%m-%d") not in seen:
+            if due + timedelta(minutes=30) < now and due.strftime(FMT) >= born and d.strftime("%Y-%m-%d") not in seen:
                 out.append({"automation": aid, "due": due.strftime(FMT)})
             d += timedelta(days=1)
     return out

@@ -221,11 +221,15 @@ def generate(seed: int = 11) -> tuple:
     return [to_native(r) for r in runs], {r["id"]: r["truth"] for r in runs if r["truth"]}
 
 
+def moved(at: str, days: int) -> str:
+    """A date, with or without a time, `days` later."""
+    return (datetime.strptime(at[:10], "%Y-%m-%d") + timedelta(days=days)).strftime("%Y-%m-%d") + at[10:]
+
+
 def shift(native: dict, days: int) -> dict:
     """The same run `days` later, so the sample week can end yesterday when the service runs for real."""
     k = "start_time" if "zap_id" in native else "timestamp" if "scenarioId" in native else "startedAt"
-    at = datetime.strptime(native[k][:19], FMT) + timedelta(days=days)
-    return {**native, k: at.strftime(FMT) + native[k][19:]}
+    return {**native, k: moved(native[k], days)}
 
 
 # The accounts these automations log in with. `expires` is when the login stops working unless someone

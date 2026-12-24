@@ -32,9 +32,10 @@ def when(value) -> str:
         s = head + rest[digits:]
     try:
         t = datetime.fromisoformat(s)
-    except ValueError:
+        t = t.astimezone(timezone.utc).replace(tzinfo=None) if t.tzinfo else t
+    except (ValueError, OverflowError):
         raise BadPayload("The run's start time can't be read.")
-    return (t.astimezone(timezone.utc).replace(tzinfo=None) if t.tzinfo else t).strftime("%Y-%m-%dT%H:%M:%S")
+    return t.isoformat(timespec="seconds")       # strftime drops the zeros of an early year, which would then sort last
 
 
 def _text(v, what, limit=200):
@@ -109,8 +110,9 @@ def from_n8n(p: dict) -> dict:
             if not ran:
                 steps.append({"app": node["app"], "action": node["parameters"]["operation"], "status": "skipped", "ms": 0, "input": {}, "output": {}, "error": None})
                 continue
-            r = ran[0]
-            items = (r.get("data") or {}).get("main", [[]])[0]
+            # a node in a loop runs more than once, and one that branches passes its items on through any of its outputs
+            r = next((x for x in ran if x["executionStatus"] == "error"), ran[0])
+            items = next((branch for x in ran for branch in (x.get("data") or {}).get("main") or [] if branch), [])
             err = r.get("error")
             st = "error" if r["executionStatus"] == "error" else "ok" if items else "filtered"
             filtered = filtered or st == "filtered"

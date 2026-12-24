@@ -47,7 +47,7 @@ def reshaped(a: dict, run: dict) -> dict | None:
     if now == was[:len(now)] or run["at"] <= (a.get("shape_at") or ""):
         return None
     steps = [{"app": d["app"], "action": d["action"], "effect": d["effect"], "required": list(d.get("required") or [])} for d in match(run["steps"], a["steps"])]
-    return {**a, "steps": steps, "reviewed": False, "shape_at": run["at"]}
+    return {**a, "steps": steps, "reviewed": False, "vetted": bool(a.get("reviewed") or a.get("vetted")), "shape_at": run["at"]}
 
 
 def weaker(old: str, new: str) -> bool:
@@ -87,4 +87,5 @@ def edited(a: dict, change: dict, people) -> dict:
             s["effect" if k == "effects" else "required"] = v
     out.update({k: change[k] for k in ("name", "owner", "object", "schedule") if k in change})
     out["reviewed"] = True
+    out.pop("vetted", None)
     return out

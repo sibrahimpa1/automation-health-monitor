@@ -1,7 +1,7 @@
 """Thousands of runs become a short list: one incident per automation, step and cause, ranked by what it costs."""
 from __future__ import annotations
 
-from .detect import CAUSES, SILENT, _t, annotate, failure_of, filter_breaks, missed_runs
+from .detect import CAUSES, SILENT, _t, annotate, carried, failure_of, filter_breaks, missed_runs
 from .normalize import normalize
 from .world import BY_ID, NOW
 
@@ -24,17 +24,14 @@ def severity(cause, a, ongoing, n, value) -> str:
 
 def build(runs: list, now=NOW, autos: dict = BY_ID) -> list:
     groups = {}
-    breaks = filter_breaks(runs)
+    breaks, seen = filter_breaks(runs), carried(runs)
     by_auto = {}
     for r in runs:
         by_auto.setdefault(r["automation"], []).append(r)
     for aid, rs in by_auto.items():
-        broken = False
         for r in rs:
-            if breaks.get(aid) == r["id"]:
-                broken = True
-            f = failure_of(r)
-            if not f and broken and r["status"] == "filtered":
+            f = failure_of(r, seen)
+            if not f and r["id"] in breaks.get(aid, ()):
                 f = {"step": next(i for i, s in enumerate(r["steps"]) if s["status"] == "filtered"), "cause": "silent_filter"}
             if f:
                 groups.setdefault((aid, f["step"], f["cause"]), {"field": f.get("field"), "runs": []})["runs"].append(r)
@@ -42,7 +39,7 @@ def build(runs: list, now=NOW, autos: dict = BY_ID) -> list:
     for (aid, step, cause), g in groups.items():
         a, rs = autos[aid], g["runs"]
         last = rs[-1]["at"]
-        healthy_after = any(r["at"] > last and r["status"] == "success" and not failure_of(r) for r in by_auto[aid])
+        healthy_after = any(r["at"] > last and r["status"] == "success" and not failure_of(r, seen) for r in by_auto[aid])
         value = sum(r["steps"][0]["input"].get("amount_cents", 0) for r in rs)
         sample = next((s["error"] for r in rs for s in r["steps"] if s.get("error")), None)
         out.append({"automation": aid, "step": step, "cause": cause, "field": g["field"], "first": rs[0]["at"], "last": last, "ongoing": not healthy_after,
@@ -53,12 +50,25 @@ def build(runs: list, now=NOW, autos: dict = BY_ID) -> list:
         missed.setdefault(m["automation"], []).append(m["due"])
     for aid, due in missed.items():
         a = autos[aid]
-        out.append({"automation": aid, "step": 0, "cause": "missed_schedule", "field": None, "first": due[0], "last": due[-1], "ongoing": True, "runs": [], "missed": due, "value_cents": 0,
+        out.append({"automation": aid, "step": 0, "cause": "missed_schedule", "field": None, "first": due[0], "last": due[-1], "ongoing": not any(r["at"] > due[-1] for r in by_auto.get(aid, ())), "runs": [], "missed": due, "value_cents": 0,
                     "error": None, "app": a["steps"][0]["app"], "action": a["steps"][0]["action"], "severity": "P1"})
     out.sort(key=lambda x: (SEV_ORDER[x["severity"]], not x["ongoing"], -x["value_cents"], x["first"]))
     for i, x in enumerate(out):
         x["id"] = f"INC-{i + 101}"
         x["title"] = f"{CAUSES[x['cause']][0]}: {autos[x['automation']]['name']}"
+    return out
+
+
+def retried(runs: list) -> set:
+    """Ids of runs whose trigger went through in a later run: the platform, or a person in it, already
+    replayed them, so doing it here as well would write everything twice."""
+    seen, out, good = carried(runs), set(), set()
+    for r in reversed(runs):
+        k = (r["automation"], r["trigger"])
+        if r["status"] == "success" and not failure_of(r, seen):
+            good.add(k)
+        elif k in good:
+            out.add(r["id"])
     return out
 
 

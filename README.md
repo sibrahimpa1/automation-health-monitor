@@ -12,7 +12,7 @@ Monitoring and safe replay for Zapier, Make and n8n. It finds the automations th
 - **Names the change behind it.** Edits, app changes, logins, plan moves and outages go into one change log. Each incident lists its suspects with the evidence for and against; a run that got through after a change clears it. A person confirms the cause.
 - **Pages only when it matters.** Each automation has a target and an error budget. A page goes out when a quarter of the week's budget is gone in six hours, a ticket when half is gone in two days. You can see what any other target would have done to the past week before you set it.
 - **Replays one record first.** Then one from every day and every different set of steps, then the rest. The first failure stops it, what was done stays done, and it goes on once the second problem is fixed.
-- **Never does anything twice.** Steps that already happened are skipped, writes carry an idempotency key, timeouts are looked up before they are retried, and old notifications are held unless you ask for them.
+- **Never does anything twice.** Steps that already happened are skipped, writes carry an idempotency key, timeouts are looked up before they are retried, runs the platform has since retried itself are left alone, and old notifications are held unless you ask for them.
 - **Corrects refused records.** Rules suggest a correction for a malformed address, a person picks, and each one is replayed once.
 - **Watches logins.** One that is about to lapse is announced once, with the automations it would stop.
 - **Writes the report.** Impact, confirmed cause, timeline, response times and what is left to do, as Markdown, from the record alone.
@@ -100,6 +100,7 @@ Webhooks are signed `X-Tripwire-Signature: t=<unix>,v1=<HMAC-SHA256 of "t.body">
 - Payload formats are modelled on each platform's run data and haven't been run against a real account.
 - The hosted demo is a static page: its results are worked out by the Python code at build time, and what you do stays in your browser. Changes can be recorded through the API, not in the console.
 - The explanations in the demo are sample text written for it, not model output. Two are wrong on purpose, to show the check. With `ANTHROPIC_API_KEY` set the service asks Claude.
+- Times are UTC, schedules too: a daily run set in local time shifts by an hour when the clocks change.
 - SQLite and one machine. Suspects are ranked by rules, not learned from past incidents.
 - All data is synthetic.
 
